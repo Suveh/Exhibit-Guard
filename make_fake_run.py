@@ -14,12 +14,19 @@ The scene is ray-cast from a camera 1.3 m up, tilted 20 degrees down:
 Depth gets D435-like noise (grows with distance squared), a few fixed
 zero-depth holes, random dropouts, and missing pixels along object edges.
 
+It also writes recordings/fake_run/config.json with the ground-truth values that
+setup_volume.py will measure on the real setup: K, dist, the pose (rvec, tvec) of a
+virtual 10 cm ArUco marker lying on the table in front of the exhibit, and the guard
+box in that marker's frame. Test guard.py with
+    python guard.py --play recordings/fake_run --config recordings/fake_run/config.json
+
 Usage:
     python make_fake_run.py
 """
 
 import os
 import glob
+import json
 import time
 
 import cv2
@@ -48,6 +55,18 @@ TABLE_TOP = 0.75
 TABLE = ((-0.7, TABLE_TOP - 0.04, 0.75), (0.7, TABLE_TOP, 1.55))           # top slab
 EXHIBIT = ((-0.12, TABLE_TOP, 1.05), (0.12, TABLE_TOP + 0.25, 1.25))
 PERSON_Z = 1.95                    # centre of the person's path (between exhibit and wall)
+
+# Virtual ArUco marker lying flat on the table, centred 7 cm in front of the exhibit's
+# front face (the marker covers z = 0.88..0.98, the exhibit starts at z = 1.05).
+MARKER_SIZE = 0.10
+MARKER_CENTRE = np.array([0.0, TABLE_TOP, 0.93])
+
+# Guard box in the MARKER frame (metres): x along the table, y away from the camera, z up.
+# In that frame the exhibit fills x -0.12..0.12, y 0.12..0.32, z 0..0.25.
+# Sides, front and back get a 10 cm margin. The top gets 20 cm: the hand hovers 12 cm
+# above the exhibit and is ~7 cm thick, so its top surface is ~19.5 cm above the exhibit.
+# A 10 cm top margin would leave the hand outside the box.
+GUARD_BOX = {"x": [-0.22, 0.22], "y": [0.02, 0.42], "z": [0.0, 0.45]}
 
 # Object ids, used to pick a colour for each pixel.
 FLOOR, WALL, TABLE_ID, EXHIBIT_ID, LEGS, TORSO, HEAD, SLEEVE, HAND = range(1, 10)
@@ -212,6 +231,44 @@ def noisy_depth(depth_true, static_holes, rng):
     return np.clip(depth, 0.0, None).astype(np.float32)
 
 
+def marker_pose():
+    """Pose of the virtual marker as cv2.solvePnP would return it: (rvec, tvec).
+
+    solvePnP gives R, t such that  P_cam = R @ P_marker + t.
+    So the columns of R are the marker's x, y, z axes written in camera coordinates,
+    and t is the marker centre written in camera coordinates.
+    """
+    # Camera axes in world coordinates (OpenCV camera: x right, y down, z forward).
+    right = np.array([1.0, 0.0, 0.0])
+    down = -np.array([0.0, np.cos(CAM_PITCH), np.sin(CAM_PITCH)])
+    forward = np.array([0.0, -np.sin(CAM_PITCH), np.cos(CAM_PITCH)])
+    world_to_cam = np.array([right, down, forward])   # rows: P_cam = world_to_cam @ (P - CAM_POS)
+
+    # Marker axes in world coordinates: x along the table, y away from the camera, z up.
+    marker_axes_world = np.column_stack([[1.0, 0.0, 0.0],    # marker x = world +x
+                                         [0.0, 0.0, 1.0],    # marker y = world +z (forward)
+                                         [0.0, 1.0, 0.0]])   # marker z = world +y (up)
+
+    R = world_to_cam @ marker_axes_world
+    assert np.isclose(np.linalg.det(R), 1.0), "marker frame must be a proper rotation"
+    t = world_to_cam @ (MARKER_CENTRE - CAM_POS)
+    rvec, _ = cv2.Rodrigues(R)                        # 3x3 matrix -> 3-vector, like solvePnP
+    return rvec.ravel(), t
+
+
+def write_config():
+    """Save the ground-truth config.json (same keys setup_volume.py will write)."""
+    rvec, tvec = marker_pose()
+    config = {"K": K.tolist(), "dist": DIST.tolist(),
+              "marker_size": MARKER_SIZE,
+              "rvec": rvec.tolist(), "tvec": tvec.tolist(),
+              "box": GUARD_BOX}
+    path = os.path.join(OUT_DIR, "config.json")
+    with open(path, "w") as f:
+        json.dump(config, f, indent=2)
+    print(f"Saved ground-truth config to {os.path.abspath(path)}")
+
+
 def main():
     """Render all frames and write them in the Recorder's format."""
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -248,6 +305,7 @@ def main():
 
     np.savez(os.path.join(OUT_DIR, "meta.npz"), K=K, dist=DIST, scale=SCALE, fps=FPS,
              frames=N_FRAMES)
+    write_config()
     print(f"Saved {N_FRAMES} frames in {chunk_index} chunk(s) to {os.path.abspath(OUT_DIR)}")
     print("Events: person walks behind exhibit frames 60-330, "
           "hand above exhibit frames 450-585 (fully in 500-540).")
