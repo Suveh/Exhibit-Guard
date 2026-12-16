@@ -6,3 +6,5 @@ recordings/*
 !recordings/.gitkeep
 *.npz
 *.png
+
+!docs/*.png

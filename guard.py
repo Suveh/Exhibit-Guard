@@ -190,7 +190,15 @@ def detect(depth, background, rays, R, t, box):
     points = to_world(depth, rays, R, t)
     closer = (depth > 0) & (depth < background - CLOSER)
     raw = (inside_box(points, box) & closer).astype(np.uint8) * 255
+    return clean_mask(raw)
 
+
+def clean_mask(raw):
+    """Clean a raw 0/255 foreground mask; shared by guard.py and baseline_2d.py.
+
+    Returns (mask, area): mask keeps only blobs of at least MIN_AREA pixels after the
+    opening, area is the size in pixels of the largest such blob (0 = nothing found).
+    """
     # Opening = erode then dilate: removes specks and thin slivers, keeps solid shapes.
     opened = cv2.morphologyEx(raw, cv2.MORPH_OPEN, KERNEL)
 
@@ -259,14 +267,32 @@ def format_time(timestamp_ms, fmt="%Y-%m-%d %H:%M:%S", ms_sep="."):
     return f"{text}{ms_sep}{int(timestamp_ms % 1000):03d}"
 
 
-def log_event(timestamp_ms, event, area, image_path, frame_no):
-    """Append one row to logs/events.csv (the header is written when the file is new)."""
-    new_file = not os.path.isfile(EVENTS_CSV)
-    with open(EVENTS_CSV, "a", newline="") as f:
+def log_event(timestamp_ms, event, area, image_path, frame_no, events_csv=EVENTS_CSV):
+    """Append one row to the events CSV (the header is written when the file is new)."""
+    new_file = not os.path.isfile(events_csv)
+    with open(events_csv, "a", newline="") as f:
         writer = csv.writer(f)
         if new_file:
             writer.writerow(["timestamp", "event", "blob_area", "image", "frame"])
         writer.writerow([format_time(timestamp_ms), event, area, image_path, frame_no])
+
+
+def report_event(event, timestamp_ms, area, view, frame_no,
+                 events_csv=EVENTS_CSV, image_prefix="alarm"):
+    """Handle one Alarm result: on START save a snapshot and log it, on END just log it.
+
+    event is what Alarm.update returned ("START", "END" or None; None does nothing).
+    The snapshot is saved as logs/<image_prefix>_<time>.png.
+    """
+    if event == "START":
+        stamp = format_time(timestamp_ms, "%Y%m%d_%H%M%S", "_")   # e.g. 20261216_143005_123
+        image_path = os.path.join(LOG_DIR, f"{image_prefix}_{stamp}.png")
+        cv2.imwrite(image_path, view)
+        log_event(timestamp_ms, "START", area, image_path, frame_no, events_csv)
+        print(f"ALARM START  frame {frame_no}  {format_time(timestamp_ms)}  blob {area} px  -> {image_path}")
+    elif event == "END":
+        log_event(timestamp_ms, "END", area, "", frame_no, events_csv)
+        print(f"ALARM END    frame {frame_no}  {format_time(timestamp_ms)}")
 
 
 # ---------------------------------------------------------------------------------------
@@ -322,18 +348,10 @@ def main():
             mask, area = detect(depth, background, rays, R, tvec, box)
             event = alarm.update(area > 0)
 
+            view = None
             if event is not None or not args.no_display:
                 view = draw(colour, mask, box_pixels, alarm.active, frame_no)
-
-            if event == "START":
-                stamp = format_time(timestamp, "%Y%m%d_%H%M%S", "_")   # e.g. 20261216_143005_123
-                image_path = os.path.join(LOG_DIR, f"alarm_{stamp}.png")
-                cv2.imwrite(image_path, view)
-                log_event(timestamp, "START", area, image_path, frame_no)
-                print(f"ALARM START  frame {frame_no}  {format_time(timestamp)}  blob {area} px  -> {image_path}")
-            elif event == "END":
-                log_event(timestamp, "END", area, "", frame_no)
-                print(f"ALARM END    frame {frame_no}  {format_time(timestamp)}")
+            report_event(event, timestamp, area, view, frame_no)
 
             if not args.no_display:
                 cv2.imshow("Exhibit Guard", view)
