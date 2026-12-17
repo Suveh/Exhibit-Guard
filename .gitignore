@@ -8,3 +8,8 @@ recordings/*
 *.png
 
 !docs/*.png
+.claude/settings.local.json
+
+# calibration photos are large and personal to one session; keep only the factory values
+calib_images/*
+!calib_images/factory.json

@@ -12,8 +12,10 @@ image. A plain 2-D (colour-only) baseline is included for comparison.
 | File / folder     | Purpose                                                    | Phase |
 |-------------------|------------------------------------------------------------|-------|
 | `camera.py`       | Live RealSense camera + playback of recordings; viewer/recorder | 1 |
-| `calibrate.py`    | Camera calibration check                                   | 2 |
+| `calibrate.py`    | Chessboard calibration, compared with the factory intrinsics (`calib.json`) | 2 |
+| `calib_images/`   | Chessboard photos (not in git) and `factory.json` (in git)  | 2 |
 | `setup_volume.py` | Locate the table with ArUco + solvePnP, define the 3-D guard box (saved to `config.json`) | 3 |
+| `make_targets.py` | Generates the printable marker and chessboard in `docs/`   | 2-3 |
 | `guard.py`        | Main guard loop and alarm                                  | 4-6 |
 | `baseline_2d.py`  | 2-D colour-only baseline for comparison                    | 7 |
 | `config.json`     | Saved settings (guard box etc.)                            | 3 |
@@ -66,6 +68,76 @@ To play back a recording without the camera, pass the run folder:
 ```powershell
 python camera.py --play recordings\run_20261216_143000
 ```
+
+## Lab procedure (Phases 2-6)
+Before the lab, print `docs/chessboard_9x6.png` and `docs/aruco_4x4_50_id0.png`
+at 100 % scale (no "fit to page"). Tape the chessboard to something flat and stiff
+(clipboard, cardboard). Measure with a ruler:
+- the side of **one chessboard square**, in metres (e.g. `0.025`)
+- the side of the marker's **black square** (not the white margin), in metres (e.g. `0.098`)
+
+**1. Capture calibration images** (about 10 minutes)
+```powershell
+python calibrate.py --capture
+```
+Hold the board in front of the camera. When it is found, coloured corners are drawn;
+press **SPACE** to save. Take 15-25 images: tilt the board in different directions
+(up to ~45 deg), near and far, and move it so that, over all the images, it has
+covered the image corners and edges, not just the middle. Keep it still when you
+press SPACE (blur ruins images). **Esc** quits. The camera's factory K and dist are
+saved to `calib_images/factory.json`.
+
+**2. Compute the calibration**
+```powershell
+python calibrate.py --compute --square 0.025
+```
+Prints the overall RMS reprojection error (below ~0.5 px is good), the error of each
+image, K, dist, and a comparison with the factory values. Images marked
+`<-- CHECK` have more than twice the median error: look at them, delete the bad ones
+and run `--compute` again. Results go to `calib.json`. Note the comparison table for
+the report.
+
+**3. Set up the guard volume**
+Put the exhibit on the table and the marker flat on the table in front of it, with
+the marker's top edge towards the exhibit. Fix the camera where it will stay.
+```powershell
+python setup_volume.py --marker 0.098                      # factory intrinsics
+python setup_volume.py --marker 0.098 --intrinsics calib   # or: calib.json
+```
+- Check the axes on the marker: red = x along the table, green = y towards the
+  exhibit, blue = z up.
+- Press **p** with everything still: the pose is averaged over 30 frames
+  (outlier frames are rejected) and the marker reprojection error is shown.
+- Move/resize the box (1 cm per key): **a/d** x, **w/s** y, **r/f** up/down,
+  **+/-** height, **[ ]** width, **; '** depth. The limits are shown on screen.
+- **S** (capital) saves `config.json`; **Esc** quits without saving.
+
+Do not move the camera or the table after this; if you do, run step 3 again.
+You may remove the marker once `config.json` is saved.
+
+**4. Run the guard**
+```powershell
+python guard.py
+```
+Keep the box empty for the first 2 seconds while the background is learned.
+
+### Rehearsing at home with a webcam
+To rehearse the calibration (steps 1-2), use the laptop webcam. Its images go to
+`calib_images/webcam/` and its result to `calib_webcam.json`, so they never mix with
+the RealSense files. A webcam has no factory values, so there is no comparison table.
+```powershell
+python calibrate.py --capture --webcam 0
+python calibrate.py --compute --square 0.025 --source webcam
+```
+If webcam `0` does not open, try `--webcam 1`.
+
+To test setup_volume.py (step 3):
+```powershell
+python setup_volume.py --marker 0.098 --webcam 0
+```
+This uses an approximate camera matrix (fx = fy = 0.9 x image width), so the
+distances are only roughly right. It is for checking the program, not for real use.
+Save with `--out config_webcam.json` so the real `config.json` is not overwritten.
 
 ## Libraries and versions
 Only these libraries are used (see `requirements.txt`):
