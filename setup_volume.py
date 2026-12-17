@@ -375,7 +375,7 @@ def main():
                 cv2.polylines(view, [np.round(corners).astype(int)], True, (255, 255, 0), 1)
             if live is not None:
                 # Axes as long as the marker: red = x, green = y, blue = z.
-                cv2.drawFrameAxes(view, K, dist, live[0], live[1], args.marker)
+                cv2.drawFrameAxes(view, K, dist, live[0], live[1], args.marker * 0.5)
 
             # Gather frames for the average after 'p'.
             if collecting and live is not None:
