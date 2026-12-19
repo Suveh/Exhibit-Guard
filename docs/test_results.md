@@ -77,7 +77,7 @@ next to it. The real object caused the alarm through a depth error, not a direct
 **Run 2, frame 134: false. The person did not pass through the box.** They stood about 0.3 to
 0.7 m behind its back face. The flagged points are a thin patch on the white paper beside the
 jar. While the person was there, the depth of the paper itself changed: beside the jar it read
-4 to 5 cm too close, more than the 3 cm detection threshold, and the open paper in front read
+4 to 5 cm too close, more than the 1.5 cm detection threshold, and the open paper in front read
 4 to 6 cm too far. Both returned to normal when the person left. Frame 899 is the same fault.
 
 The likely cause is overexposed, featureless white paper. The paper was very bright in the

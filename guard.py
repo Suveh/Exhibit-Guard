@@ -13,14 +13,21 @@ How it works, step by step:
        - clean the mask (morphological opening) and keep only big blobs
        - feed "is there a blob?" into the Alarm, which waits ON_FRAMES before raising
          the alarm and OFF_FRAMES before clearing it
-  4. Show the result, log alarm START/END events to logs/ and sound a siren while the
-     alarm is on.
+  4. Four extra checks, each with its own timer (see the classes below):
+       - EXHIBIT MISSING: the exhibit's own pixels are now farther away than they were
+       - CAMERA BLOCKED / CAMERA MOVED: the camera itself was covered, or knocked
+       - WARNING: something is in the zone around the box, but not inside it yet
+       - for every intrusion: the side it entered from, and how close it came
+  5. Show the result, log START/END events to logs/ and sound a siren while an alarm is
+     on (a WARNING is silent).
 
 Usage:
     python guard.py                                     live camera, config.json
     python guard.py --mute                              the same without the siren
     python guard.py --play recordings/fake_run --config recordings/fake_run/config.json
     python guard.py --play recordings/fake_run --config recordings/fake_run/config.json --no-display
+    python guard.py --warn-margin 0 --no-exhibit-check --no-camera-check   only the box alarm
+    python guard.py --debug                             also print every camera-shift check
 """
 
 import argparse
@@ -47,11 +54,11 @@ except ImportError:  # not Windows: Siren prints '\a' (the terminal bell) instea
 # How much closer than the background (metres) a pixel must be to count as "something new".
 # At startup the depth noise (per-pixel std) is printed for the pixels whose background
 # surface is in or near the box. On the synthetic run: median 2.4 mm, max 4.6 mm, at
-# ~1.1 m. 3 cm is ~12x the median and >6x the worst pixel, so noise alone essentially
-# never crosses it (measured: 0 raw pixels flagged in any empty frame). A hand or arm
-# is 5-8 cm thick, so it still clears the threshold easily.
-# Trade-off: anything flatter than 3 cm lying right ON the exhibit (e.g. a single finger
-# resting on top) is missed. Re-check this value on the real camera.
+# ~1.1 m. 1.5 cm is ~6x the median and >3x the worst pixel, so noise alone essentially
+# never crosses it (measured: 0 raw pixels in the box in 110 empty frames). On the real
+# camera the median is 3-4 mm, so 1.5 cm is still ~4x; the few much noisier pixels are
+# left out by find_unstable(). A hand or arm is 5-8 cm thick, so it clears this easily.
+# Trade-off: anything flatter than 1.5 cm lying right ON the exhibit is missed.
 CLOSER = 0.015
 
 # Kernel size (pixels) for the morphological opening. Opening removes anything thinner
@@ -87,6 +94,35 @@ UNSTABLE_STD_M = 0.2        # depth wobbles more than 20 cm = jumping between tw
 EDGE_JUMP_M = 0.05          # >5 cm step to a neighbour pixel = object edge; flying pixels
                             # can appear there later even if the edge looked stable at first
 UNSTABLE_DILATE_PX = 5      # grow the mask by this much: flying pixels spread a few px from the edge
+
+# Exhibit removed: pixels of the exhibit whose depth is now farther than it was (we see the
+# table or wall behind), or has no reading.
+EXHIBIT_MIN_Z = 0.02        # exhibit = background points in the box more than 2 cm above the table
+EXHIBIT_MIN_PX = 200        # fewer pixels than this is too little to judge: the check turns off
+EXHIBIT_MIN_INNER_PX = 100  # with at least this many stable pixels, only those are counted
+REMOVED_FAR = 0.03          # 3 cm farther than the background = the exhibit is not there any more
+REMOVED_ON = 0.50           # more than 50% of its pixels gone for CHECK_FRAMES -> EXHIBIT MISSING
+REMOVED_MIN_FAR = 0.25      # ...but at least 25% must really be farther, not just without a reading:
+                            # the shadow of a hand only removes readings. In the recorded removals
+                            # at least 68% were farther.
+REMOVED_OFF = 0.20          # under 20% gone for CHECK_FRAMES -> it is back
+CHECK_FRAMES = 30           # 1 s at 30 fps; used for EXHIBIT MISSING and CAMERA BLOCKED
+
+# Camera blocked. In the recorded runs, people standing close made at most 30% of the depth
+# image invalid or near, and the darkest colour frame had a mean brightness of 30.
+BLOCKED_NEAR = 0.25         # metres; closer than this is something right in front of the lens
+BLOCKED_FRACTION = 0.60
+DARK_BRIGHTNESS = 20        # mean of the colour image, 0-255
+
+# Camera moved. In the recorded runs a single check was wrong now and then (up to 13 px, when
+# the door in the background opened), but never two in a row. So three in a row are needed.
+MOVED_EVERY = 15            # check every 15 frames (0.5 s)
+MOVED_SHIFT_PX = 6.0
+MOVED_ANGLE = 1.0           # degrees
+MOVED_CHECKS = 3
+MOVED_MIN_INLIERS = 15      # fewer agreeing points than this: do not decide
+
+WARN_MARGIN = 0.10          # metres; how far the warning zone reaches around the box
 
 BACKGROUND_FRAMES = 60      # frames used to learn the background (2 s at 30 fps)
 LOG_DIR = "logs"
@@ -166,7 +202,7 @@ def project_box(box, rvec, tvec, K, dist):
 # Background and detection
 # ---------------------------------------------------------------------------------------
 
-def learn_background(cam, n=BACKGROUND_FRAMES):
+def learn_background(cam, n=BACKGROUND_FRAMES, last_colour=None):
     """Per-pixel median depth of the next n frames, ignoring zeros (no reading).
 
     Pixels that never got a reading are set to infinity ("infinitely far"). Then
@@ -175,13 +211,16 @@ def learn_background(cam, n=BACKGROUND_FRAMES):
     noise is each pixel's standard deviation over the n frames (nan where there were too
     few readings), printed so CLOSER can be justified. unstable is an HxW boolean mask of
     pixels that detect() must ignore (see find_unstable).
+    If last_colour is a list, the last colour frame is put in it (used by CameraCheck).
     """
     frames = []
     for _ in range(n):
-        _, depth = cam.read()
+        colour, depth = cam.read()
         if depth is None:
             raise RuntimeError(f"The source ended before {n} background frames were read.")
         frames.append(depth)
+    if last_colour is not None:
+        last_colour.append(colour)
     stack = np.stack(frames)                       # n x H x W
     stack[stack == 0] = np.nan                     # nan = "ignore this sample"
 
@@ -232,9 +271,23 @@ def detect(depth, background, unstable, rays, R, t, box):
     blob (0 = nothing found).
     """
     points = to_world(depth, rays, R, t)
-    closer = (depth > 0) & (depth < background - CLOSER)
-    raw = (inside_box(points, box) & closer & ~unstable).astype(np.uint8) * 255
-    return clean_mask(raw)
+    return clean_mask(to_mask(inside_box(points, box) & new_pixels(depth, background, unstable)))
+
+
+def new_pixels(depth, background, unstable):
+    """Boolean HxW mask: pixels clearly closer than the background (and not unstable)."""
+    return (depth > 0) & (depth < background - CLOSER) & ~unstable
+
+
+def to_mask(flags):
+    """Boolean image -> uint8 image with 0 / 255, as the OpenCV functions need."""
+    return flags.astype(np.uint8) * 255
+
+
+def enlarge_box(box, margin):
+    """The warning zone: the box grown by margin on every side and the top, not below the table."""
+    (x0, x1), (y0, y1), (z0, z1) = box["x"], box["y"], box["z"]
+    return {"x": [x0 - margin, x1 + margin], "y": [y0 - margin, y1 + margin], "z": [z0, z1 + margin]}
 
 
 def clean_mask(raw):
@@ -270,14 +323,17 @@ class Alarm:
         self.seen = 0      # consecutive frames WITH a blob
         self.unseen = 0    # consecutive frames WITHOUT a blob
 
-    def update(self, blob_present):
-        """Feed one frame's result; returns "START", "END" or None."""
-        if blob_present:
-            self.seen += 1
-            self.unseen = 0
-        else:
-            self.unseen += 1
-            self.seen = 0
+    def update(self, blob_present, clear=None):
+        """Feed one frame's result; returns "START", "END" or None.
+
+        clear: is this frame a sign that it is over? Normally simply "no blob". A check with
+        two limits (on above 50%, off below 20%) passes it separately; a frame in between
+        then counts for neither side.
+        """
+        if clear is None:
+            clear = not blob_present
+        self.seen = self.seen + 1 if blob_present else 0
+        self.unseen = self.unseen + 1 if clear else 0
         if not self.active and self.seen >= self.on_frames:
             self.active = True
             return "START"
@@ -288,23 +344,199 @@ class Alarm:
 
 
 # ---------------------------------------------------------------------------------------
+# Extra checks: exhibit removed, camera blocked / moved, where an intrusion entered
+# ---------------------------------------------------------------------------------------
+
+class ExhibitCheck:
+    """Knows which pixels show the exhibit and measures how much of it is gone."""
+
+    def __init__(self, background, unstable, rays, R, t, box):
+        """Find the exhibit: background points inside the box, above the table surface."""
+        self.background = background
+        finite = np.isfinite(background)
+        points = to_world(np.where(finite, background, 0).astype(np.float32), rays, R, t)
+        self.mask = finite & inside_box(points, box) & (points[..., 2] > EXHIBIT_MIN_Z)
+        self.points = points[self.mask]            # N x 3, used for the closest approach
+        self.enabled = len(self.points) >= EXHIBIT_MIN_PX
+
+        # Count only the inner pixels. The edge pixels are "unstable": they flicker, and the
+        # occlusion shadow of a hand beside the exhibit falls on them first. A small exhibit
+        # may have hardly any inner pixels; then all of them are used.
+        inner = self.mask & ~unstable
+        self.counted = inner if inner.sum() >= EXHIBIT_MIN_INNER_PX else self.mask
+
+    def fraction_gone(self, depth):
+        """Returns two fractions (0-1) of the counted pixels: (now farther away, no reading).
+
+        A hand in front of the exhibit makes its pixels closer, so it is in neither.
+        """
+        now, before = depth[self.counted], self.background[self.counted]
+        return float(np.mean(now > before + REMOVED_FAR)), float(np.mean(now == 0))
+
+
+def depth_blocked(depth):
+    """True if most of the depth image has no reading (0) or is right in front of the lens."""
+    return np.mean(depth < BLOCKED_NEAR) > BLOCKED_FRACTION
+
+
+class CameraCheck:
+    """Measures how far the picture has shifted since the background was learned.
+
+    ORB finds corner-like points and describes each one; the same points are then found again
+    in the current frame, and RANSAC finds the one movement most of them agree on. Points on
+    a person do not match anything in the reference, so they drop out.
+    The detect + match steps follow the OpenCV tutorials "ORB" and "Feature Matching":
+        https://docs.opencv.org/4.x/d1/d89/tutorial_py_orb.html
+        https://docs.opencv.org/4.x/dc/dc3/tutorial_py_matcher.html
+    """
+
+    SCALE = 2                                      # images are halved: faster, less noise
+
+    def __init__(self, reference, box_pixels):
+        """Find the reference points, using only the picture outside the projected box."""
+        height, width = reference.shape[:2]
+        self.centre = np.array([width / 2, height / 2])
+        outline = cv2.convexHull(np.round(box_pixels).astype(np.int32))
+        outside = cv2.fillConvexPoly(np.full((height, width), 255, np.uint8), outline, 0)
+        self.outside = outside[::self.SCALE, ::self.SCALE].copy()
+        self.orb = cv2.ORB_create(1000)
+        # crossCheck keeps a pair only if each point is the other one's best match.
+        self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+        self.ref_points, self.ref_descriptors = self._features(reference)
+
+    def _features(self, colour):
+        """ORB points (full-size pixel coordinates, N x 2) and their descriptors."""
+        grey = cv2.cvtColor(colour, cv2.COLOR_BGR2GRAY)
+        size = (grey.shape[1] // self.SCALE, grey.shape[0] // self.SCALE)
+        grey = cv2.resize(grey, size, interpolation=cv2.INTER_AREA)
+        keypoints, descriptors = self.orb.detectAndCompute(grey, self.outside)
+        return np.float32([k.pt for k in keypoints]).reshape(-1, 2) * self.SCALE, descriptors
+
+    def measure(self, colour):
+        """Returns (shift in px, rotation in degrees, inliers); inliers 0 = nothing matched."""
+        points, descriptors = self._features(colour)
+        if self.ref_descriptors is None or descriptors is None:
+            return 0.0, 0.0, 0
+        matches = self.matcher.match(self.ref_descriptors, descriptors)
+        if len(matches) < 3:
+            return 0.0, 0.0, 0
+        before = self.ref_points[[m.queryIdx for m in matches]]
+        after = points[[m.trainIdx for m in matches]]
+        # M is 2x3: rotation + scale in the first two columns, translation in the last.
+        M, inliers = cv2.estimateAffinePartial2D(before, after, method=cv2.RANSAC)
+        if M is None:
+            return 0.0, 0.0, 0
+        # Shift = how far the image CENTRE moved. (The translation column alone is the shift
+        # of the top-left corner, which a small rotation also changes.)
+        shift = np.linalg.norm(M @ [*self.centre, 1.0] - self.centre)
+        angle = abs(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+        return float(shift), float(angle), int(inliers.sum())
+
+
+def entry_side(points, box):
+    """Name of the box face that the blob's points (N x 3) are closest to.
+
+    Uses the median distance to each face, so a few stray points do not decide.
+    """
+    x, y, z = points[:, 0], points[:, 1], points[:, 2]
+    distance = {"FRONT": y - box["y"][0], "BACK": box["y"][1] - y,
+                "LEFT": x - box["x"][0], "RIGHT": box["x"][1] - x, "TOP": box["z"][1] - z}
+    return min(distance, key=lambda side: np.median(distance[side]))
+
+
+class Approach:
+    """For one intrusion: the side it entered from and its closest point to the exhibit."""
+
+    def __init__(self, points, box, target):
+        """points: the blob on the first alarm frame. target: N x 3 exhibit points."""
+        self.side = entry_side(points, box)
+        # 1000 exhibit points are plenty; the step keeps them spread over the whole exhibit.
+        self.target = target[::len(target) // 1000 + 1]
+        self.low, self.high = target.min(axis=0), target.max(axis=0)
+        self.distance, self.point = np.inf, None
+        self.update(points)
+
+    def update(self, points):
+        """Keep the closest blob point seen so far."""
+        if len(points) == 0:
+            return
+        # Comparing every blob point with every exhibit point is too slow. So first take the
+        # 300 blob points nearest to the box around the exhibit, then measure those exactly.
+        if len(points) > 300:
+            outside = np.maximum(np.maximum(self.low - points, points - self.high), 0)
+            rough = np.sum(outside ** 2, axis=1)
+            points = points[np.argpartition(rough, 300)[:300]]
+        distance = np.linalg.norm(points[:, None] - self.target[None], axis=2).min(axis=1)
+        best = int(distance.argmin())
+        if distance[best] < self.distance:
+            self.distance, self.point = float(distance[best]), points[best].astype(np.float64)
+
+    def text(self):
+        """E.g. 'entered from LEFT, closest 0.032 m from exhibit'."""
+        return f"entered from {self.side}, closest {self.distance:.3f} m from exhibit"
+
+
+# ---------------------------------------------------------------------------------------
 # Display and logging
 # ---------------------------------------------------------------------------------------
 
-def draw(colour, mask, unstable, box_pixels, alarm_on, frame_no):
+# Event types: name in events.csv -> (name on screen, start of the image file name).
+EVENT_TYPES = {"INTRUSION": ("ALARM", "alarm"), "WARNING": ("WARNING", "warning"),
+               "EXHIBIT_MISSING": ("EXHIBIT MISSING", "missing"),
+               "CAMERA_BLOCKED": ("CAMERA BLOCKED", "blocked"),
+               "CAMERA_MOVED": ("CAMERA MOVED", "moved")}
+CSV_HEADER = ["timestamp", "event", "blob_area", "image", "frame", "event_type", "entry_side",
+              "closest_m", "closest_x", "closest_y", "closest_z"]
+YELLOW = (0, 255, 255)
+
+
+def draw(colour, mask, unstable, box_pixels, alarm_on, frame_no,
+         status=None, outer_pixels=None, warn_mask=None, exhibit_mask=None):
     """Colour image with intruding pixels in red, ignored (unstable) pixels tinted dark
-    blue, the box outline and a state label."""
+    blue, the box outline and a state label.
+
+    Optional: status = list of text lines shown instead of the label; outer_pixels and
+    warn_mask = warning zone and the pixels in it (yellow); exhibit_mask = green outline."""
     view = colour.copy()
     view[unstable] = (0.7 * view[unstable] + 0.3 * np.array([139, 0, 0])).astype(np.uint8)  # BGR
+    if warn_mask is not None:
+        view[warn_mask > 0] = YELLOW
     view[mask > 0] = (0, 0, 255)
+    if exhibit_mask is not None:
+        contours, _ = cv2.findContours(to_mask(exhibit_mask), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(view, contours, -1, (0, 255, 0), 1)
+    if outer_pixels is not None:
+        outer = np.round(outer_pixels).astype(int)
+        for i, j in BOX_EDGES:
+            cv2.line(view, tuple(outer[i]), tuple(outer[j]), YELLOW, 1)
     box_colour = (0, 0, 255) if alarm_on else (0, 255, 0)
     pts = np.round(box_pixels).astype(int)
     for i, j in BOX_EDGES:
         cv2.line(view, tuple(pts[i]), tuple(pts[j]), box_colour, 2)
+    if status is not None:
+        text_colour = {"CLEAR": (0, 255, 0), "WARNING": YELLOW}.get(status[0], (0, 0, 255))
+        for row, (line, scale) in enumerate(zip(status, (0.7, 0.45, 0.45))):
+            put_text(view, line, (10, 25 + 20 * row), scale, text_colour)
+        return view
     label = "ALARM" if alarm_on else "clear"
     cv2.putText(view, f"{label}   frame {frame_no}", (10, 30),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.8, box_colour, 2)
     return view
+
+
+def put_text(view, text, place, scale, colour):
+    """Write text with a black outline, so it shows on any background."""
+    cv2.putText(view, text, place, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4)
+    cv2.putText(view, text, place, cv2.FONT_HERSHEY_SIMPLEX, scale, colour, 1)
+
+
+def draw_closest(view, approach, rvec, tvec, K, dist):
+    """Mark the closest approach on the image: a dot at that 3-D point, with the distance."""
+    pixel, _ = cv2.projectPoints(approach.point.reshape(1, 3), rvec, tvec, K, dist)
+    x, y = np.round(pixel.ravel()).astype(int).tolist()
+    cv2.circle(view, (x, y), 6, (255, 255, 255), -1)
+    cv2.circle(view, (x, y), 4, (255, 0, 255), -1)
+    put_text(view, f"closest {approach.distance:.3f} m", (x + 10, y - 8), 0.5, (255, 255, 255))
 
 
 def format_time(timestamp_ms, fmt="%Y-%m-%d %H:%M:%S", ms_sep="."):
@@ -313,32 +545,59 @@ def format_time(timestamp_ms, fmt="%Y-%m-%d %H:%M:%S", ms_sep="."):
     return f"{text}{ms_sep}{int(timestamp_ms % 1000):03d}"
 
 
-def log_event(timestamp_ms, event, area, image_path, frame_no, events_csv=EVENTS_CSV):
-    """Append one row to the events CSV (the header is written when the file is new)."""
+def keep_old_csv(events_csv):
+    """Rename an events CSV made before the new columns, so rows of two formats never mix."""
+    if not os.path.isfile(events_csv):
+        return
+    with open(events_csv, newline="") as f:
+        header = next(csv.reader(f), None)
+    if header != CSV_HEADER:
+        old_path = f"{events_csv[:-4]}_old_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        os.rename(events_csv, old_path)
+        print(f"{events_csv} has the old columns; kept as {old_path}, starting a new file.")
+
+
+def log_event(timestamp_ms, event, area, image_path, frame_no, events_csv=EVENTS_CSV,
+              event_type="INTRUSION", approach=None):
+    """Append one row to the events CSV (the header is written when the file is new).
+
+    approach: the Approach of an intrusion. Its side is logged on both rows, its closest
+    point only on END, when it is final.
+    """
+    keep_old_csv(events_csv)
     new_file = not os.path.isfile(events_csv)
+    side = approach.side if approach else ""
+    closest = ["", "", "", ""]
+    if approach and event == "END":
+        closest = [f"{value:.3f}" for value in (approach.distance, *approach.point)]
     with open(events_csv, "a", newline="") as f:
         writer = csv.writer(f)
         if new_file:
-            writer.writerow(["timestamp", "event", "blob_area", "image", "frame"])
-        writer.writerow([format_time(timestamp_ms), event, area, image_path, frame_no])
+            writer.writerow(CSV_HEADER)
+        writer.writerow([format_time(timestamp_ms), event, area, image_path, frame_no,
+                         event_type, side, *closest])
 
 
 def report_event(event, timestamp_ms, area, view, frame_no,
-                 events_csv=EVENTS_CSV, image_prefix="alarm"):
+                 events_csv=EVENTS_CSV, image_prefix="alarm", event_type="INTRUSION", approach=None):
     """Handle one Alarm result: on START save a snapshot and log it, on END just log it.
 
     event is what Alarm.update returned ("START", "END" or None; None does nothing).
-    The snapshot is saved as logs/<image_prefix>_<time>.png.
+    The snapshot is saved as logs/<image_prefix>_<time>.png; its path is returned on START.
     """
+    name = EVENT_TYPES[event_type][0]
     if event == "START":
         stamp = format_time(timestamp_ms, "%Y%m%d_%H%M%S", "_")   # e.g. 20261216_143005_123
         image_path = os.path.join(LOG_DIR, f"{image_prefix}_{stamp}.png")
         cv2.imwrite(image_path, view)
-        log_event(timestamp_ms, "START", area, image_path, frame_no, events_csv)
-        print(f"ALARM START  frame {frame_no}  {format_time(timestamp_ms)}  blob {area} px  -> {image_path}")
-    elif event == "END":
-        log_event(timestamp_ms, "END", area, "", frame_no, events_csv)
-        print(f"ALARM END    frame {frame_no}  {format_time(timestamp_ms)}")
+        log_event(timestamp_ms, "START", area, image_path, frame_no, events_csv, event_type, approach)
+        print(f"{name} START  frame {frame_no}  {format_time(timestamp_ms)}  blob {area} px  -> {image_path}")
+        return image_path
+    if event == "END":
+        log_event(timestamp_ms, "END", area, "", frame_no, events_csv, event_type, approach)
+        print(f"{name} END    frame {frame_no}  {format_time(timestamp_ms)}"
+              + (f"  {approach.text()}" if approach else ""))
+    return None
 
 
 # ---------------------------------------------------------------------------------------
@@ -402,6 +661,12 @@ def main():
                         help="no window; run as fast as possible and just print events")
     parser.add_argument("--filters", action="store_true",
                         help="live camera only: smooth the depth (less noise, but a lower frame rate)")
+    parser.add_argument("--no-exhibit-check", action="store_true", help="no EXHIBIT MISSING alarm")
+    parser.add_argument("--no-camera-check", action="store_true",
+                        help="no CAMERA BLOCKED / CAMERA MOVED alarms")
+    parser.add_argument("--warn-margin", type=float, default=WARN_MARGIN, metavar="METRES",
+                        help=f"size of the warning zone around the box (default {WARN_MARGIN}; 0 = off)")
+    parser.add_argument("--debug", action="store_true", help="print every camera-shift check")
     sound = parser.add_mutually_exclusive_group()
     sound.add_argument("--mute", action="store_true", help="no siren")
     sound.add_argument("--sound", action="store_true",
@@ -409,6 +674,8 @@ def main():
     args = parser.parse_args()
     if args.play and args.filters:
         parser.error("--filters is for the live camera; a recording keeps the depth it was saved with")
+    if args.warn_margin < 0:
+        parser.error("--warn-margin cannot be negative")
     siren = Siren(not args.mute and not args.no_display and (not args.play or args.sound))
 
     K, dist, rvec, tvec, R, box = load_config(args.config)
@@ -420,7 +687,8 @@ def main():
     os.makedirs(LOG_DIR, exist_ok=True)
 
     print(f"Learning background from {BACKGROUND_FRAMES} frames - keep the box empty...")
-    background, noise, unstable = learn_background(cam, BACKGROUND_FRAMES)
+    reference = []                    # gets the last colour frame, for the camera-moved check
+    background, noise, unstable = learn_background(cam, BACKGROUND_FRAMES, reference)
     height, width = background.shape
     rays = make_rays(K, dist, width, height)
     box_pixels = project_box(box, rvec, tvec, K, dist)
@@ -439,12 +707,44 @@ def main():
     outline = cv2.convexHull(np.round(box_pixels).astype(np.int32))
     in_box = cv2.fillConvexPoly(np.zeros((height, width), np.uint8), outline, 1) > 0
     masked = (unstable & in_box).sum()
+    masked_percent = 100 * masked / max(in_box.sum(), 1)
     print(f"Unstable pixels ignored inside the projected box: {masked} of {in_box.sum()} "
-          f"({100 * masked / max(in_box.sum(), 1):.0f}%)")
+          f"({masked_percent:.0f}%)")
+
+    # Warning zone around the box.
+    outer_box = enlarge_box(box, args.warn_margin) if args.warn_margin > 0 else None
+    outer_pixels = project_box(outer_box, rvec, tvec, K, dist) if outer_box else None
+
+    # Exhibit removed. Its points are also the target for "how close did it come".
+    exhibit = None if args.no_exhibit_check else ExhibitCheck(background, unstable, rays, R, tvec, box)
+    if exhibit:
+        print(f"Exhibit: {len(exhibit.points)} pixels found, {exhibit.counted.sum()} of them used "
+              "for the EXHIBIT MISSING check")
+        if not exhibit.enabled:
+            print(f"WARNING: fewer than {EXHIBIT_MIN_PX} exhibit pixels - EXHIBIT MISSING check is OFF")
+            exhibit = None
+    target = exhibit.points if exhibit else np.array([[np.mean(box[axis]) for axis in "xyz"]])
+
+    # Camera blocked / moved.
+    camera_check = None if args.no_camera_check else CameraCheck(reference[-1], box_pixels)
+    if camera_check and len(camera_check.ref_points) < MOVED_MIN_INLIERS:
+        print(f"WARNING: only {len(camera_check.ref_points)} reference points in the picture - "
+              "CAMERA MOVED cannot work in this scene")
+
+    # One dwell timer per event type.
+    alarms = {"INTRUSION": Alarm(), "WARNING": Alarm(),
+              "EXHIBIT_MISSING": Alarm(CHECK_FRAMES, CHECK_FRAMES),
+              "CAMERA_BLOCKED": Alarm(CHECK_FRAMES, CHECK_FRAMES),
+              "CAMERA_MOVED": Alarm(MOVED_CHECKS, np.inf)}      # never clears: redo the setup
+    counts = dict.fromkeys(alarms, 0)
+    alarm = alarms["INTRUSION"]
+    approach = None                      # Approach of the running intrusion
+    alarm_view, alarm_path = None, None  # its start image; the closest point is added at the end
+    siren_on = False
 
     frame_no = BACKGROUND_FRAMES      # frames 0..59 were the background
-    alarm = Alarm()
     last_ts = None
+    fps, last_clock = 0.0, time.perf_counter()
 
     try:
         while True:
@@ -454,20 +754,98 @@ def main():
             if not args.play:
                 timestamp = time.time() * 1000.0  # live: wall-clock time, in ms
             last_ts = timestamp
+            events = []                           # (event type, "START" / "END" / None, area)
 
-            mask, area = detect(depth, background, unstable, rays, R, tvec, box)
+            # Intrusion: new things inside the box. Same test as detect(), but only the new
+            # pixels get a 3-D point: converting the whole image costs about 10 ms a frame.
+            new = new_pixels(depth, background, unstable)
+            points = to_world(depth[new], rays[new], R, tvec)      # N x 3
+            inside = np.zeros_like(new)
+            inside[new] = inside_box(points, box)
+            mask, area = clean_mask(to_mask(inside))
             event = alarm.update(area > 0)
+            blob_points = to_world(depth[mask > 0], rays[mask > 0], R, tvec)
             if event == "START":
+                approach = Approach(blob_points, box, target)
+            elif alarm.active:
+                approach.update(blob_points)
+            events.append(("INTRUSION", event, area))
+
+            # Warning: new things in the zone around the box. An intrusion wins: it ends a
+            # running warning, and while something is inside the box no warning is counted.
+            warn_mask = None
+            if outer_box:
+                around = np.zeros_like(new)
+                around[new] = inside_box(points, outer_box)
+                warn_mask, warn_area = clean_mask(to_mask(around & ~inside))
+                if alarm.active:
+                    if alarms["WARNING"].active:
+                        events.append(("WARNING", "END", 0))
+                    alarms["WARNING"] = Alarm()
+                elif area == 0:
+                    events.append(("WARNING", alarms["WARNING"].update(warn_area > 0), warn_area))
+
+            # Camera blocked (covered lens, or too dark), and camera moved.
+            no_depth = depth_blocked(depth)
+            if camera_check:
+                blocked = no_depth or colour.mean() < DARK_BRIGHTNESS
+                events.append(("CAMERA_BLOCKED", alarms["CAMERA_BLOCKED"].update(blocked), 0))
+                if frame_no % MOVED_EVERY == 0 and not blocked:
+                    shift, angle, inliers = camera_check.measure(colour)
+                    decided = inliers >= MOVED_MIN_INLIERS   # else people may be in front
+                    if args.debug:
+                        print(f"frame {frame_no}  camera shift {shift:.2f} px, rotation {angle:.2f} deg, "
+                              f"{inliers} inliers" + ("" if decided else "  (too few, not used)"))
+                    if decided:
+                        moved = shift > MOVED_SHIFT_PX or angle > MOVED_ANGLE
+                        events.append(("CAMERA_MOVED", alarms["CAMERA_MOVED"].update(moved), 0))
+
+            # Exhibit removed. Skipped while there is no depth at all: that says nothing
+            # about the exhibit, only about the camera.
+            if exhibit and not no_depth:
+                farther, no_reading = exhibit.fraction_gone(depth)
+                gone = farther + no_reading
+                missing = gone > REMOVED_ON and farther >= REMOVED_MIN_FAR
+                events.append(("EXHIBIT_MISSING",
+                               alarms["EXHIBIT_MISSING"].update(missing, gone < REMOVED_OFF),
+                               round(gone * int(exhibit.counted.sum()))))
+
+            # Siren: on while anything except a WARNING is active.
+            want_siren = any(a.active for name, a in alarms.items() if name != "WARNING")
+            if want_siren and not siren_on:
                 siren.start()
-            elif event == "END":
+            elif siren_on and not want_siren:
                 siren.stop()
+            siren_on = want_siren
+
+            events = [e for e in events if e[1] is not None]
+            for event_type, event, _ in events:
+                counts[event_type] += event == "START"
+            now = time.perf_counter()             # smoothed frames per second
+            fps += 0.1 * (1.0 / max(now - last_clock, 1e-6) - fps)
+            last_clock = now
 
             view = None
-            if event is not None or not args.no_display:
-                view = draw(colour, mask, unstable, box_pixels, alarm.active, frame_no)
-            report_event(event, timestamp, area, view, frame_no)
+            if events or not args.no_display:
+                active = [EVENT_TYPES[name][0] for name, a in alarms.items() if a.active]
+                status = [" + ".join(active) or "CLEAR",
+                          f"{fps:.0f} fps   masked {masked_percent:.0f}%   frame {frame_no}",
+                          "   ".join(f"{EVENT_TYPES[name][0].lower()} {n}" for name, n in counts.items())]
+                view = draw(colour, mask, unstable, box_pixels, alarm.active, frame_no, status,
+                            outer_pixels, warn_mask, exhibit.mask if exhibit else None)
+            for event_type, event, event_area in events:
+                path = report_event(event, timestamp, event_area, view, frame_no,
+                                    image_prefix=EVENT_TYPES[event_type][1], event_type=event_type,
+                                    approach=approach if event_type == "INTRUSION" else None)
+                if event_type == "INTRUSION" and event == "START":
+                    alarm_view, alarm_path = view.copy(), path
+                elif event_type == "INTRUSION":   # END: now the closest point is known
+                    draw_closest(alarm_view, approach, rvec, tvec, K, dist)
+                    cv2.imwrite(alarm_path, alarm_view)
 
             if not args.no_display:
+                if alarm.active:
+                    draw_closest(view, approach, rvec, tvec, K, dist)
                 cv2.imshow("Exhibit Guard", view)
                 if cv2.waitKey(1) & 0xFF == 27:  # Esc
                     break
@@ -476,11 +854,19 @@ def main():
         print(f"Camera error: {e}")
     finally:
         siren.stop()              # first, so it also goes quiet on Esc, Ctrl+C or an error
-        if alarm.active and last_ts is not None:  # source ended mid-alarm: close the event
-            log_event(last_ts, "END", 0, "", frame_no)
-            print(f"ALARM END    frame {frame_no}  (source ended)")
+        for event_type, a in alarms.items():      # source ended mid-event: close the event
+            if not a.active or last_ts is None:
+                continue
+            ended = approach if event_type == "INTRUSION" else None
+            log_event(last_ts, "END", 0, "", frame_no, event_type=event_type, approach=ended)
+            print(f"{EVENT_TYPES[event_type][0]} END    frame {frame_no}  (source ended)"
+                  + (f"  {ended.text()}" if ended else ""))
+            if ended and alarm_path:
+                draw_closest(alarm_view, ended, rvec, tvec, K, dist)
+                cv2.imwrite(alarm_path, alarm_view)
         cam.stop()
         cv2.destroyAllWindows()
+    print("Events: " + ", ".join(f"{name} {n}" for name, n in counts.items()))
     print(f"Done: {frame_no} frames processed.")
 
 

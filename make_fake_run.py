@@ -22,8 +22,12 @@ box in that marker's frame. Test guard.py with
 
 Usage:
     python make_fake_run.py
+    python make_fake_run.py --remove-exhibit    writes recordings/fake_run_removed/ instead:
+                                                the same run, but the exhibit disappears at
+                                                frame 300 (tests guard.py's EXHIBIT MISSING)
 """
 
+import argparse
 import os
 import glob
 import json
@@ -35,7 +39,9 @@ import numpy as np
 from camera import CHUNK_FRAMES, FPS, HEIGHT, RECORDINGS_DIR, WIDTH, save_depth_chunk
 
 OUT_DIR = os.path.join(RECORDINGS_DIR, "fake_run")
+REMOVED_OUT_DIR = os.path.join(RECORDINGS_DIR, "fake_run_removed")   # --remove-exhibit
 N_FRAMES = 600                     # 20 s at 30 fps
+REMOVE_FRAME = N_FRAMES // 2       # --remove-exhibit: first frame without the exhibit
 SCALE = 0.001                      # depth units: 1 raw unit = 1 mm, as on a D435
 
 # Typical D435 colour-camera intrinsics at 640x480. The D435 colour stream reports
@@ -138,8 +144,8 @@ def merge(scene, t, normal, obj_id):
     normals[nearer] = normal[nearer]
 
 
-def static_scene(rays):
-    """Ray-cast the parts that never move: floor, wall, table, exhibit."""
+def static_scene(rays, exhibit=True):
+    """Ray-cast the parts that never move: floor, wall, table, exhibit (unless exhibit=False)."""
     scene = (np.full((HEIGHT, WIDTH), np.inf), np.zeros((HEIGHT, WIDTH), np.int32),
              np.zeros((HEIGHT, WIDTH, 3)))
     merge(scene, *hit_plane(rays, 1, 0.0, (0, 1, 0)), FLOOR)
@@ -147,7 +153,8 @@ def static_scene(rays):
     merge(scene, *hit_box(rays, *TABLE), TABLE_ID)
     for lx in (-0.65, 0.61):                     # two visible table legs at the front
         merge(scene, *hit_box(rays, (lx, 0.0, 0.78), (lx + 0.04, TABLE[0][1], 0.82)), TABLE_ID)
-    merge(scene, *hit_box(rays, *EXHIBIT), EXHIBIT_ID)
+    if exhibit:
+        merge(scene, *hit_box(rays, *EXHIBIT), EXHIBIT_ID)
     return scene
 
 
@@ -256,14 +263,14 @@ def marker_pose():
     return rvec.ravel(), t
 
 
-def write_config():
+def write_config(out_dir):
     """Save the ground-truth config.json (same keys setup_volume.py will write)."""
     rvec, tvec = marker_pose()
     config = {"K": K.tolist(), "dist": DIST.tolist(),
               "marker_size": MARKER_SIZE,
               "rvec": rvec.tolist(), "tvec": tvec.tolist(),
               "box": GUARD_BOX}
-    path = os.path.join(OUT_DIR, "config.json")
+    path = os.path.join(out_dir, "config.json")
     with open(path, "w") as f:
         json.dump(config, f, indent=2)
     print(f"Saved ground-truth config to {os.path.abspath(path)}")
@@ -271,17 +278,25 @@ def write_config():
 
 def main():
     """Render all frames and write them in the Recorder's format."""
-    os.makedirs(OUT_DIR, exist_ok=True)
-    for old in glob.glob(os.path.join(OUT_DIR, "chunk_*.npz")):  # don't mix with an older run
+    parser = argparse.ArgumentParser(description="Make a synthetic test recording")
+    parser.add_argument("--remove-exhibit", action="store_true",
+                        help=f"the exhibit disappears at frame {REMOVE_FRAME}; "
+                             f"saved to {REMOVED_OUT_DIR}")
+    args = parser.parse_args()
+    out_dir = REMOVED_OUT_DIR if args.remove_exhibit else OUT_DIR
+
+    os.makedirs(out_dir, exist_ok=True)
+    for old in glob.glob(os.path.join(out_dir, "chunk_*.npz")):  # don't mix with an older run
         os.remove(old)
 
     rng = np.random.default_rng(0)
     rays = camera_rays()
     background = static_scene(rays)
+    without_exhibit = static_scene(rays, exhibit=False)
     texture = cv2.GaussianBlur(rng.normal(0, 6, (HEIGHT, WIDTH, 3)), (0, 0), 1.5)  # surface grain
     static_holes = make_static_holes(rng)
 
-    video = cv2.VideoWriter(os.path.join(OUT_DIR, "colour.mp4"),
+    video = cv2.VideoWriter(os.path.join(out_dir, "colour.mp4"),
                             cv2.VideoWriter_fourcc(*"mp4v"), FPS, (WIDTH, HEIGHT))
     if not video.isOpened():
         raise RuntimeError("Could not open colour.mp4 for writing.")
@@ -290,25 +305,27 @@ def main():
     t0 = time.time() * 1000.0
     depth_frames, timestamps, chunk_index = [], [], 0
     for frame in range(N_FRAMES):
-        scene = add_moving_objects(background, rays, frame)
+        removed = args.remove_exhibit and frame >= REMOVE_FRAME
+        scene = add_moving_objects(without_exhibit if removed else background, rays, frame)
         video.write(render_colour(scene, texture, rng))
         depth = noisy_depth(scene[0], static_holes, rng)
         depth_frames.append(np.round(depth / SCALE).astype(np.uint16))  # same as Recorder.add
         timestamps.append(t0 + frame * 1000.0 / FPS + rng.normal(0, 0.2))
         if len(depth_frames) >= CHUNK_FRAMES or frame == N_FRAMES - 1:
-            save_depth_chunk(os.path.join(OUT_DIR, f"chunk_{chunk_index:03d}.npz"),
+            save_depth_chunk(os.path.join(out_dir, f"chunk_{chunk_index:03d}.npz"),
                              depth_frames, timestamps)
             depth_frames, timestamps, chunk_index = [], [], chunk_index + 1
         if frame % 100 == 0:
             print(f"  frame {frame}/{N_FRAMES}")
     video.release()
 
-    np.savez(os.path.join(OUT_DIR, "meta.npz"), K=K, dist=DIST, scale=SCALE, fps=FPS,
+    np.savez(os.path.join(out_dir, "meta.npz"), K=K, dist=DIST, scale=SCALE, fps=FPS,
              frames=N_FRAMES)
-    write_config()
-    print(f"Saved {N_FRAMES} frames in {chunk_index} chunk(s) to {os.path.abspath(OUT_DIR)}")
+    write_config(out_dir)
+    print(f"Saved {N_FRAMES} frames in {chunk_index} chunk(s) to {os.path.abspath(out_dir)}")
     print("Events: person walks behind exhibit frames 60-330, "
-          "hand above exhibit frames 450-585 (fully in 500-540).")
+          "hand above exhibit frames 450-585 (fully in 500-540)."
+          + (f" Exhibit removed at frame {REMOVE_FRAME}." if args.remove_exhibit else ""))
 
 
 if __name__ == "__main__":

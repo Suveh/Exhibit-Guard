@@ -124,6 +124,39 @@ python guard.py
 Keep the box empty for the first 2 seconds while the background is learned.
 A siren sounds while the alarm is on; `--mute` turns it off, and `--sound` turns it on for `--play` recordings.
 
+What each state on the screen means:
+
+| State | Meaning | Siren | What to do |
+|---|---|---|---|
+| CLEAR | Nothing near the exhibit | no | - |
+| WARNING | Something is within 10 cm of the box (sides, front, back or top), but not inside it | no | Watch |
+| ALARM | Something is inside the box | yes | Check the exhibit |
+| EXHIBIT MISSING | For 1 second, more than half of the exhibit's pixels were farther away than before or had no depth, and at least a quarter were really farther (a hand's shadow only removes depth). It clears when the exhibit is back in its place | yes | Check the exhibit |
+| CAMERA BLOCKED | For 1 second the lens was covered, or the picture was almost black | yes | Uncover the camera, check the lights |
+| CAMERA MOVED | The picture has shifted by more than 6 px or turned by more than 1 degree. It stays on | yes | Run `setup_volume.py` again, then restart the guard |
+
+The green outline is the exhibit, the yellow box is the warning zone, and the thicker box is the
+guard box. An object put in the exhibit's place is not reported as EXHIBIT MISSING if it is as
+close to the camera as the exhibit was, but taking the exhibit still raises the ALARM.
+
+When an ALARM ends, the guard prints where the object entered and how close it came, for example
+`entered from LEFT, closest 0.032 m from exhibit`. The closest point is a dot on the alarm image.
+Every event is written to `logs/events.csv`, with an image from its start. If `events.csv` still
+has the old columns, it is renamed to `events_old_<time>.csv` and a new file is started.
+
+| Flag | Effect |
+|---|---|
+| `--warn-margin 0.15` | Warning zone of 15 cm instead of 10 cm; `0` turns it off |
+| `--no-exhibit-check` | No EXHIBIT MISSING alarm |
+| `--no-camera-check` | No CAMERA BLOCKED and CAMERA MOVED alarms |
+| `--debug` | Print the measured camera shift at every check |
+
+To test EXHIBIT MISSING without a camera, use a synthetic run where the exhibit disappears halfway:
+```powershell
+python make_fake_run.py --remove-exhibit
+python guard.py --play recordings/fake_run_removed --config recordings/fake_run_removed/config.json
+```
+
 ### Rehearsing at home with a webcam
 To rehearse the calibration (steps 1-2), use the laptop webcam. Its images go to
 `calib_images/webcam/` and its result to `calib_webcam.json`, so they never mix with
