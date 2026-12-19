@@ -16,7 +16,8 @@ Both provide:
     scale   -> depth scale (metres per raw depth unit)
 
 A recording is a folder recordings/run_<timestamp>/ containing:
-    meta.npz                         K, dist, scale, fps, frames (total count)
+    meta.npz                         K, dist, scale, fps, frames (total count),
+                                     filters (True if the depth filters were on)
     colour.mp4                       all colour frames (mp4v video, lossy)
     chunk_000.npz, chunk_001.npz ... depth, up to CHUNK_FRAMES frames each,
                                      exact raw uint16 values compressed with zlib,
@@ -25,6 +26,7 @@ Frame i of colour.mp4 belongs with depth frame i (counting through the chunks).
 
 Run this file directly to see a live view and record test runs:
     python camera.py                                live camera
+    python camera.py --filters                      live camera, smoothed depth
     python camera.py --play recordings/run_<time>   play back a recording
 """
 
@@ -44,7 +46,24 @@ except ImportError:  # lets FileCamera work on a PC without the RealSense SDK
     rs = None
 
 
-WIDTH, HEIGHT, FPS = 640, 480, 30
+WIDTH, HEIGHT, FPS = 640, 480, 30      # colour stream, and the size read() returns
+DEPTH_WIDTH, DEPTH_HEIGHT = 848, 480   # depth stream: the size Intel recommends for D400 cameras
+
+# Depth filters, off by default because they lower the frame rate (--filters turns them on).
+# Intel's recommended order, applied in Camera.read_with_time. They work on
+# disparity (the left/right pixel shift, proportional to 1/depth) because stereo noise is
+# about the same size everywhere in disparity, while in metres it grows with distance.
+# Alpha = weight of the new value (1 = no smoothing, smaller = smoother). Delta = step, in
+# disparity units, above which a difference counts as a real edge and is not smoothed.
+SPATIAL_MAGNITUDE = 2       # number of smoothing passes over the image
+SPATIAL_ALPHA = 0.5
+SPATIAL_DELTA = 20
+TEMPORAL_ALPHA = 0.4        # smooths over roughly the last few frames
+TEMPORAL_DELTA = 20
+NO_HOLE_FILLING = 0         # spatial filter: leave pixels without a reading empty, because
+                            # filling them would invent depth
+NO_PERSISTENCY = 0          # temporal filter: do not repeat old values in missing pixels
+
 MAX_DEPTH_VIEW = 3.0        # metres; depth beyond this is shown as the "far" colour
 CHUNK_FRAMES = 300          # frames per depth chunk file (10 s at 30 fps)
 DEPTH_ZLIB_LEVEL = 1        # 1 = fastest zlib compression (9 = smallest but slow)
@@ -54,8 +73,11 @@ RECORDINGS_DIR = "recordings"
 class Camera:
     """Live Intel RealSense camera giving aligned colour + depth frames."""
 
-    def __init__(self, width=WIDTH, height=HEIGHT, fps=FPS):
-        """Start the RealSense pipeline and read the camera's calibration."""
+    def __init__(self, width=WIDTH, height=HEIGHT, fps=FPS, filters=False):
+        """Start the RealSense pipeline and read the camera's calibration.
+
+        width, height: colour size (depth is aligned to it). filters: smooth the depth.
+        """
         if rs is None:
             raise RuntimeError("pyrealsense2 is not installed (pip install -r requirements.txt).")
         if len(rs.context().query_devices()) == 0:
@@ -65,7 +87,7 @@ class Camera:
 
         # Ask for a depth stream (16-bit raw values) and a colour stream (BGR, OpenCV's order).
         config = rs.config()
-        config.enable_stream(rs.stream.depth, width, height, rs.format.z16, fps)
+        config.enable_stream(rs.stream.depth, DEPTH_WIDTH, DEPTH_HEIGHT, rs.format.z16, fps)
         config.enable_stream(rs.stream.color, width, height, rs.format.bgr8, fps)
 
         self.pipeline = rs.pipeline()
@@ -75,6 +97,18 @@ class Camera:
         # rs.align re-projects each depth frame into the colour camera's view, so that
         # depth[y, x] is the distance of the thing seen at colour[y, x].
         self.align = rs.align(rs.stream.color)
+
+        self.filters = filters
+        self.filter_chain = [
+            rs.disparity_transform(True),          # depth -> disparity
+            rs.spatial_filter(SPATIAL_ALPHA, SPATIAL_DELTA, SPATIAL_MAGNITUDE, NO_HOLE_FILLING),
+            rs.temporal_filter(TEMPORAL_ALPHA, TEMPORAL_DELTA, NO_PERSISTENCY),
+            rs.disparity_transform(False),         # disparity -> depth
+        ] if filters else []
+        mode = profile.get_stream(rs.stream.depth).as_video_stream_profile()
+        print(f"Depth stream {mode.width()}x{mode.height()} @ {mode.fps()} fps, "
+              f"aligned to colour {width}x{height}. Filters: "
+              + ("disparity + spatial + temporal (no hole filling)" if filters else "OFF"))
 
         # Raw depth values are integers; multiply by the scale to get metres
         # (usually 0.001, i.e. 1 unit = 1 mm).
@@ -100,6 +134,10 @@ class Camera:
         """Like read(), but also returns the camera timestamp of the frame in milliseconds."""
         while True:
             frames = self.pipeline.wait_for_frames(5000)  # raises RuntimeError after 5 s
+            # Filter BEFORE aligning: aligning moves pixels around and leaves gaps, which
+            # would disturb the filters. Each filter changes only the depth frame in the set.
+            for depth_filter in self.filter_chain:
+                frames = depth_filter.process(frames).as_frameset()
             frames = self.align.process(frames)
             colour_frame = frames.get_color_frame()
             depth_frame = frames.get_depth_frame()
@@ -251,7 +289,8 @@ class Recorder:
     def _write_meta(self):
         """Save calibration, fps and the number of frames recorded so far to meta.npz."""
         np.savez(os.path.join(self.folder, "meta.npz"), K=self.cam.K, dist=self.cam.dist,
-                 scale=self.cam.scale, fps=FPS, frames=self.frame_count)
+                 scale=self.cam.scale, fps=FPS, frames=self.frame_count,
+                 filters=self.cam.filters)
 
     def add(self, colour, depth, timestamp):
         """Add one frame (depth in metres, camera timestamp in ms); writes a chunk when full."""
@@ -304,10 +343,14 @@ def main():
     parser = argparse.ArgumentParser(description="Exhibit Guard camera viewer / recorder")
     parser.add_argument("--play", metavar="FOLDER",
                         help="play back a recording folder instead of the live camera")
+    parser.add_argument("--filters", action="store_true",
+                        help="live camera only: smooth the depth (less noise, but a lower frame rate)")
     args = parser.parse_args()
+    if args.play and args.filters:
+        parser.error("--filters is for the live camera; a recording keeps the depth it was saved with")
 
     try:
-        cam = FileCamera(args.play) if args.play else Camera()
+        cam = FileCamera(args.play) if args.play else Camera(filters=args.filters)
     except (RuntimeError, OSError) as e:
         print(f"Could not open camera: {e}")
         return

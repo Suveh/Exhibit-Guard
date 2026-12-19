@@ -52,9 +52,11 @@ python camera.py
 - The distance at the centre cross is shown in the top-left corner.
 - The camera matrix `K`, distortion coefficients and depth scale are printed
   in the terminal.
+- Depth is streamed at 848x480 and aligned to the 640x480 colour image. `--filters` (also in `guard.py`)
+  smooths it (spatial + temporal filter, no hole filling): less noise, but a lower frame rate.
 - **r** starts/stops recording (no length limit). Each recording is a folder
   `recordings/run_<date>_<time>/` containing:
-  - `meta.npz` - K, dist, depth scale, fps and total frame count
+  - `meta.npz` - K, dist, depth scale, fps, total frame count and whether the filters were on
   - `colour.mp4` - the colour frames (MPEG-4 video, slightly lossy)
   - `chunk_000.npz`, `chunk_001.npz`, ... - depth, 300 frames (10 s) each,
     exact raw values compressed with zlib, plus the camera timestamp (ms)

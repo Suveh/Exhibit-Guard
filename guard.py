@@ -400,11 +400,15 @@ def main():
     parser.add_argument("--play", metavar="FOLDER", help="play back a recording instead of the live camera")
     parser.add_argument("--no-display", action="store_true",
                         help="no window; run as fast as possible and just print events")
+    parser.add_argument("--filters", action="store_true",
+                        help="live camera only: smooth the depth (less noise, but a lower frame rate)")
     sound = parser.add_mutually_exclusive_group()
     sound.add_argument("--mute", action="store_true", help="no siren")
     sound.add_argument("--sound", action="store_true",
                        help="siren also with --play (it is always off with --no-display)")
     args = parser.parse_args()
+    if args.play and args.filters:
+        parser.error("--filters is for the live camera; a recording keeps the depth it was saved with")
     siren = Siren(not args.mute and not args.no_display and (not args.play or args.sound))
 
     K, dist, rvec, tvec, R, box = load_config(args.config)
@@ -412,7 +416,7 @@ def main():
         # With a window, play at the recorded speed; without one, as fast as possible.
         cam = FileCamera(args.play, loop=False, realtime=not args.no_display)
     else:
-        cam = Camera()
+        cam = Camera(filters=args.filters)
     os.makedirs(LOG_DIR, exist_ok=True)
 
     print(f"Learning background from {BACKGROUND_FRAMES} frames - keep the box empty...")
