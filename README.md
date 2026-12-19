@@ -120,6 +120,7 @@ You may remove the marker once `config.json` is saved.
 python guard.py
 ```
 Keep the box empty for the first 2 seconds while the background is learned.
+A siren sounds while the alarm is on; `--mute` turns it off, and `--sound` turns it on for `--play` recordings.
 
 ### Rehearsing at home with a webcam
 To rehearse the calibration (steps 1-2), use the laptop webcam. Its images go to

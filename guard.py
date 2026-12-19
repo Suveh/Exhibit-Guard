@@ -13,10 +13,12 @@ How it works, step by step:
        - clean the mask (morphological opening) and keep only big blobs
        - feed "is there a blob?" into the Alarm, which waits ON_FRAMES before raising
          the alarm and OFF_FRAMES before clearing it
-  4. Show the result and log alarm START/END events to logs/.
+  4. Show the result, log alarm START/END events to logs/ and sound a siren while the
+     alarm is on.
 
 Usage:
     python guard.py                                     live camera, config.json
+    python guard.py --mute                              the same without the siren
     python guard.py --play recordings/fake_run --config recordings/fake_run/config.json
     python guard.py --play recordings/fake_run --config recordings/fake_run/config.json --no-display
 """
@@ -26,11 +28,17 @@ import csv
 import json
 import os
 import time
+import wave
 
 import cv2
 import numpy as np
 
 from camera import Camera, FileCamera
+
+try:
+    import winsound
+except ImportError:  # not Windows: Siren prints '\a' (the terminal bell) instead
+    winsound = None
 
 # ---------------------------------------------------------------------------------------
 # Tuning constants. Each comment says how the value was chosen.
@@ -44,7 +52,7 @@ from camera import Camera, FileCamera
 # is 5-8 cm thick, so it still clears the threshold easily.
 # Trade-off: anything flatter than 3 cm lying right ON the exhibit (e.g. a single finger
 # resting on top) is missed. Re-check this value on the real camera.
-CLOSER = 0.03
+CLOSER = 0.015
 
 # Kernel size (pixels) for the morphological opening. Opening removes anything thinner
 # than the kernel: single noisy pixels and the 1-2 px slivers at object edges. 5x5 is
@@ -83,6 +91,7 @@ UNSTABLE_DILATE_PX = 5      # grow the mask by this much: flying pixels spread a
 BACKGROUND_FRAMES = 60      # frames used to learn the background (2 s at 30 fps)
 LOG_DIR = "logs"
 EVENTS_CSV = os.path.join(LOG_DIR, "events.csv")
+ALARM_WAV = os.path.join("assets", "alarm.wav")   # siren sound, generated if missing
 
 
 # ---------------------------------------------------------------------------------------
@@ -333,6 +342,54 @@ def report_event(event, timestamp_ms, area, view, frame_no,
 
 
 # ---------------------------------------------------------------------------------------
+# Sound
+# ---------------------------------------------------------------------------------------
+
+def make_siren_wav(path):
+    """Write a 0.8 s two-tone siren (800 Hz, then 1000 Hz) as a 16-bit mono WAV file."""
+    rate = 22050                                   # samples per second
+    t = np.arange(int(rate * 0.4)) / rate          # 0.4 s per tone
+    # Both tones fit a whole number of waves into 0.4 s, so the loop repeats without clicks.
+    tones = np.concatenate([np.sin(2 * np.pi * f * t) for f in (800, 1000)])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with wave.open(path, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)                          # 2 bytes = 16 bits per sample
+        f.setframerate(rate)
+        f.writeframes((tones * 0.8 * 32767).astype("<i2").tobytes())
+
+
+class Siren:
+    """Loops the siren sound between start() and stop(); does nothing if not enabled."""
+
+    def __init__(self, enabled):
+        """Make sure the WAV file exists, so start() has no work left to do."""
+        self.enabled = enabled
+        if enabled and winsound and not os.path.isfile(ALARM_WAV):
+            make_siren_wav(ALARM_WAV)
+
+    def start(self):
+        """Start the siren. SND_ASYNC returns at once, so the frame loop is not held up."""
+        if not self.enabled:
+            return
+        if winsound is None:
+            print("\a", end="", flush=True)
+            return
+        try:
+            winsound.PlaySound(ALARM_WAV, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP)
+        except RuntimeError as e:   # e.g. no speakers: keep guarding without sound
+            print(f"Could not play the siren: {e}")
+
+    def stop(self):
+        """Stop the siren (safe to call when it is not playing)."""
+        if self.enabled and winsound:
+            try:
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except RuntimeError as e:
+                print(f"Could not stop the siren: {e}")
+
+
+# ---------------------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------------------
 
@@ -343,7 +400,12 @@ def main():
     parser.add_argument("--play", metavar="FOLDER", help="play back a recording instead of the live camera")
     parser.add_argument("--no-display", action="store_true",
                         help="no window; run as fast as possible and just print events")
+    sound = parser.add_mutually_exclusive_group()
+    sound.add_argument("--mute", action="store_true", help="no siren")
+    sound.add_argument("--sound", action="store_true",
+                       help="siren also with --play (it is always off with --no-display)")
     args = parser.parse_args()
+    siren = Siren(not args.mute and not args.no_display and (not args.play or args.sound))
 
     K, dist, rvec, tvec, R, box = load_config(args.config)
     if args.play:
@@ -391,6 +453,10 @@ def main():
 
             mask, area = detect(depth, background, unstable, rays, R, tvec, box)
             event = alarm.update(area > 0)
+            if event == "START":
+                siren.start()
+            elif event == "END":
+                siren.stop()
 
             view = None
             if event is not None or not args.no_display:
@@ -405,6 +471,7 @@ def main():
     except RuntimeError as e:
         print(f"Camera error: {e}")
     finally:
+        siren.stop()              # first, so it also goes quiet on Esc, Ctrl+C or an error
         if alarm.active and last_ts is not None:  # source ended mid-alarm: close the event
             log_event(last_ts, "END", 0, "", frame_no)
             print(f"ALARM END    frame {frame_no}  (source ended)")
