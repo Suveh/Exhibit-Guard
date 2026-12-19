@@ -65,6 +65,21 @@ MIN_AREA = 200
 ON_FRAMES = 3
 OFF_FRAMES = 15
 
+# Unstable pixels: places where the depth cannot be trusted, so detect() ignores them.
+# Seen on the real camera: a person walking BEHIND the exhibit made 200-430 px blobs at
+# the exhibit's left edge. These are "flying pixels": at an object's edge, next to the
+# stereo occlusion shadow (seen by only one of the two depth sensors), the camera invents
+# depths between the near object and whatever is behind it, and some land inside the box.
+# Trade-off: a hand is not seen where it covers only masked pixels.
+UNSTABLE_MIN_VALID = 0.90   # valid in fewer than 90% of background frames = flickering pixel
+UNSTABLE_STD_M = 0.2        # depth wobbles more than 20 cm = jumping between two surfaces.
+                            # Not smaller: the wall ~2.9 m away normally wobbles by 3-10 cm, which
+                            # never reaches the box. 0.015 masked that wall, 82-98% of the box's
+                            # outline, so hands in front of it were missed.
+EDGE_JUMP_M = 0.05          # >5 cm step to a neighbour pixel = object edge; flying pixels
+                            # can appear there later even if the edge looked stable at first
+UNSTABLE_DILATE_PX = 5      # grow the mask by this much: flying pixels spread a few px from the edge
+
 BACKGROUND_FRAMES = 60      # frames used to learn the background (2 s at 30 fps)
 LOG_DIR = "logs"
 EVENTS_CSV = os.path.join(LOG_DIR, "events.csv")
@@ -147,9 +162,10 @@ def learn_background(cam, n=BACKGROUND_FRAMES):
 
     Pixels that never got a reading are set to infinity ("infinitely far"). Then
     anything that later shows up there counts as closer than the background.
-    Returns (background, noise), both HxW float32 metres. noise is each pixel's
-    standard deviation over the n frames (nan where there were too few readings).
-    It is printed so CLOSER can be justified.
+    Returns (background, noise, unstable). background and noise are HxW float32 metres;
+    noise is each pixel's standard deviation over the n frames (nan where there were too
+    few readings), printed so CLOSER can be justified. unstable is an HxW boolean mask of
+    pixels that detect() must ignore (see find_unstable).
     """
     frames = []
     for _ in range(n):
@@ -174,14 +190,33 @@ def learn_background(cam, n=BACKGROUND_FRAMES):
           f"{never_valid.sum()} pixels never had a reading (set to infinitely far).")
     print(f"Depth noise (per-pixel std), median over the whole image: "
           f"{np.nanmedian(noise) * 1000:.1f} mm")
-    return background, noise
+    return background, noise, find_unstable(background, noise, valid_count / n)
+
+
+def find_unstable(background, noise, valid_fraction):
+    """Boolean HxW mask of pixels whose depth cannot be trusted (see the UNSTABLE_ constants)."""
+    unstable = (valid_fraction < UNSTABLE_MIN_VALID) | (noise > UNSTABLE_STD_M)
+
+    # Depth edges: compare each pixel with its right and lower neighbour, and mark both
+    # pixels of a pair that differs too much. Never-valid pixels (inf) are already marked
+    # above; they are set to 0 here only to avoid computing inf - inf.
+    bg = np.where(np.isfinite(background), background, 0)
+    jump_x = np.abs(np.diff(bg, axis=1)) > EDGE_JUMP_M
+    jump_y = np.abs(np.diff(bg, axis=0)) > EDGE_JUMP_M
+    unstable[:, :-1] |= jump_x
+    unstable[:, 1:] |= jump_x
+    unstable[:-1, :] |= jump_y
+    unstable[1:, :] |= jump_y
+
+    size = 2 * UNSTABLE_DILATE_PX + 1              # a square reaching that far on every side
+    return cv2.dilate(unstable.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
 
 
 KERNEL = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (KERNEL_SIZE, KERNEL_SIZE))
 
 
-def detect(depth, background, rays, R, t, box):
-    """Find intruding pixels in one depth frame.
+def detect(depth, background, unstable, rays, R, t, box):
+    """Find intruding pixels in one depth frame, ignoring the unstable ones.
 
     Returns (mask, area): mask is an HxW uint8 image (255 = intruding, only blobs
     of at least MIN_AREA pixels kept), area is the size in pixels of the largest
@@ -189,7 +224,7 @@ def detect(depth, background, rays, R, t, box):
     """
     points = to_world(depth, rays, R, t)
     closer = (depth > 0) & (depth < background - CLOSER)
-    raw = (inside_box(points, box) & closer).astype(np.uint8) * 255
+    raw = (inside_box(points, box) & closer & ~unstable).astype(np.uint8) * 255
     return clean_mask(raw)
 
 
@@ -247,9 +282,11 @@ class Alarm:
 # Display and logging
 # ---------------------------------------------------------------------------------------
 
-def draw(colour, mask, box_pixels, alarm_on, frame_no):
-    """Colour image with intruding pixels in red, the box outline and a state label."""
+def draw(colour, mask, unstable, box_pixels, alarm_on, frame_no):
+    """Colour image with intruding pixels in red, ignored (unstable) pixels tinted dark
+    blue, the box outline and a state label."""
     view = colour.copy()
+    view[unstable] = (0.7 * view[unstable] + 0.3 * np.array([139, 0, 0])).astype(np.uint8)  # BGR
     view[mask > 0] = (0, 0, 255)
     box_colour = (0, 0, 255) if alarm_on else (0, 255, 0)
     pts = np.round(box_pixels).astype(int)
@@ -317,7 +354,7 @@ def main():
     os.makedirs(LOG_DIR, exist_ok=True)
 
     print(f"Learning background from {BACKGROUND_FRAMES} frames - keep the box empty...")
-    background, noise = learn_background(cam, BACKGROUND_FRAMES)
+    background, noise, unstable = learn_background(cam, BACKGROUND_FRAMES)
     height, width = background.shape
     rays = make_rays(K, dist, width, height)
     box_pixels = project_box(box, rvec, tvec, K, dist)
@@ -332,6 +369,13 @@ def main():
           f"median {np.median(noise[near]) * 1000:.1f} mm, max {noise[near].max() * 1000:.1f} mm "
           f"({near.sum()} px)  ->  CLOSER = {CLOSER * 1000:.0f} mm")
 
+    # How much of the box's outline in the image is ignored? (High = the guard is partly blind.)
+    outline = cv2.convexHull(np.round(box_pixels).astype(np.int32))
+    in_box = cv2.fillConvexPoly(np.zeros((height, width), np.uint8), outline, 1) > 0
+    masked = (unstable & in_box).sum()
+    print(f"Unstable pixels ignored inside the projected box: {masked} of {in_box.sum()} "
+          f"({100 * masked / max(in_box.sum(), 1):.0f}%)")
+
     frame_no = BACKGROUND_FRAMES      # frames 0..59 were the background
     alarm = Alarm()
     last_ts = None
@@ -345,12 +389,12 @@ def main():
                 timestamp = time.time() * 1000.0  # live: wall-clock time, in ms
             last_ts = timestamp
 
-            mask, area = detect(depth, background, rays, R, tvec, box)
+            mask, area = detect(depth, background, unstable, rays, R, tvec, box)
             event = alarm.update(area > 0)
 
             view = None
             if event is not None or not args.no_display:
-                view = draw(colour, mask, box_pixels, alarm.active, frame_no)
+                view = draw(colour, mask, unstable, box_pixels, alarm.active, frame_no)
             report_event(event, timestamp, area, view, frame_no)
 
             if not args.no_display:

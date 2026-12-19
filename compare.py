@@ -155,7 +155,7 @@ def main():
     n_total = cam_3d.frames
     first = guard.BACKGROUND_FRAMES
 
-    background, _ = guard.learn_background(cam_3d, first)
+    background, _, unstable = guard.learn_background(cam_3d, first)
     subtractor = baseline_2d.learn_background_2d(cam_2d, first)
     height, width = background.shape
     rays = guard.make_rays(K, dist, width, height)
@@ -182,7 +182,7 @@ def main():
         colour_2d, _, _ = cam_2d.read_with_time()
         if colour is None or colour_2d is None:
             break
-        mask_3d, area_3d = guard.detect(depth, background, rays, R, tvec, box)
+        mask_3d, area_3d = guard.detect(depth, background, unstable, rays, R, tvec, box)
         mask_2d, area_2d = baseline_2d.detect_2d(colour_2d, subtractor, roi)
         ev_3d = alarm_3d.update(area_3d > 0)
         ev_2d = alarm_2d.update(area_2d > 0)
@@ -197,7 +197,7 @@ def main():
         score = disagreement(alarm_3d.active, alarm_2d.active, area_3d, area_2d)
         if best_score is None or score > best_score:
             best_score, best_frame = score, frame_no
-            best_views = (guard.draw(colour, mask_3d, box_pixels, alarm_3d.active, frame_no),
+            best_views = (guard.draw(colour, mask_3d, unstable, box_pixels, alarm_3d.active, frame_no),
                           baseline_2d.draw_2d(colour_2d, mask_2d, roi, alarm_2d.active, frame_no))
 
         tp = int(truth_px[frame_no - first]) if truth is not None else -1
