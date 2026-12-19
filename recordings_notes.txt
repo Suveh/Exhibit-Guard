@@ -1,0 +1,7 @@
+Dec 17 lab session - bottle exhibit, box x +-0.15, y 0.05-0.35, z 0-0.40 m (setup 16:23)
+
+run_20261217_162429  man seated beside the table, slight movement, no reaching   (should NOT alarm)
+run_20261217_162523  empty scene, bottle only                                     (should NOT alarm)
+run_20261217_163714  empty scene, bottle only                                     (should NOT alarm)
+run_20261217_163738  woman WALKING behind the bottle, no reaching                 (should NOT alarm;
+                     FALSE ALARM seen live: flying pixels at bottle's left edge)
