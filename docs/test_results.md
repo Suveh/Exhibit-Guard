@@ -1,170 +1,134 @@
-# Test results: three recorded runs, 19 December 2026
+# Final test results: 12 recorded runs
 
-**24 alarms: 22 true, 2 false.** Five of the 22 true alarms were clothing or an arm swinging
-through the edge of the box, not someone reaching for the exhibit. One test object, a thin
-ruler, was probably missed.
+**11 of 12 runs passed (92%).** The guard raised 66 alarms: **64 true and 2 false**. No intrusion
+by an object thicker than 2 cm was missed. Both false alarms are in Run 2 and have the same cause
+(see "Analysed failure").
 
-## Summary
+| Event type | Alarms | True | False |
+|---|---|---|---|
+| INTRUSION | 56 | 54 | 2 |
+| EXHIBIT_MISSING | 7 | 7 | 0 |
+| EXHIBIT_HIDDEN | 1 | 1 | 0 |
+| CAMERA_BLOCKED | 2 | 2 | 0 |
+| CAMERA_MOVED | 0 | 0 | 0 |
+| **Total** | **66** | **64** | **2** |
 
-| Run | Folder | Alarms | True | False | What triggered each (start frame) | Notes |
-|---|---|---|---|---|---|---|
-| 1 | `run_20261219_173034` | 6 | 6 | 0 | 735 hand; 818 hand takes the jar; 884 hand returns the jar; 1304, 1552, 1680 the three planned reaches | The first three reaches were not in the script |
-| 2 | `run_20261219_183224` | 8 | 6 | 2 | **134, 899 depth error on the white paper (false)**; 2066 hand-held dark object; 2290, 2320, 2380, 2407 dark clothing or arm of a person behind the table; 2502 hand takes the jar and leaves a bottle | The last alarm never ends. Thin ruler probably missed at about frames 1720-1900 |
-| 3 | `run_20261219_184703` | 10 | 10 | 0 | 122 swinging dark cloth; 845 bottle; 1045, 1085 transparent ruler; 1164 yellow object; 1255 hand with a thin stick; 1307 dark flat object; 1438, 1515 yellow object; 1673 sheet of paper | 16% of the box is masked |
-| **Total** | | **24** | **22** | **2** | | |
+There were also 74 WARNINGs. They are silent and are not counted as alarms.
 
-TRUE means a real object was inside the box, whether or not the person meant to enter it.
-All runs used the same `config.json`, with the depth filters off.
+## How the runs were judged
 
-## Where each alarm was in the box
+- **PASS** = no false alarms, and no missed intrusion by an object thicker than 2 cm.
+- **TRUE** = the event really happened in the video. For INTRUSION this means a real object was
+  inside the box, whether or not the person meant to enter it.
+- **FALSE** = an alarm with nothing there to cause it.
+- **Missed** = something that should have raised an alarm but did not.
 
-Positions are in the marker frame, in metres. The box is x -0.14 to 0.16 (left to right),
-y 0.00 to 0.30 (front to back) and z 0.00 to 0.30 (up). Ranges cover every blob frame of the
-alarm. Only points inside the box are counted, so a value equal to a limit means the object
-crossed, or reached, that face.
+Each recording was replayed with `guard.py --play <run> --config <config> --no-display`. The
+verdicts come from looking at the video frames together with the measured 3-D points.
 
-### Run 2 (`run_20261219_183224`)
+Runs 1-6 use the setup of 19 December and Runs 7-12 the setup of 20 December, 10:02. For
+Runs 7-12 the box was checked first: 516 to 562 exhibit pixels were found on the jar and 4214 on
+the bottle (at least 200 are needed), and the outline was on the object.
 
-| Frames | x | y | z | Faces touched | Verdict |
-|---|---|---|---|---|---|
-| 134-569 | -0.11 to 0.08 | 0.13 to 0.298 | 0.00 to 0.05 | bottom only (1) | **FALSE** |
-| 899-1021 | -0.08 to 0.07 | 0.13 to 0.29 | 0.00 to 0.05 | bottom only | **FALSE** |
-| 2066-2120 | -0.14 to 0.02 | 0.00 to 0.30 | 0.06 to 0.22 | left, front, back | TRUE |
-| 2290-2313 | -0.14 to 0.16 | 0.02 to 0.30 | 0.20 to 0.30 | **back**, top, left, right | TRUE, clothing |
-| 2320-2348 | -0.14 to 0.16 | 0.10 to 0.30 | 0.17 to 0.30 | **back**, top, left, right | TRUE, clothing |
-| 2380-2403 | -0.11 to 0.16 | 0.15 to 0.30 | 0.24 to 0.30 | **back**, top, right | TRUE, clothing |
-| 2407-2427 | 0.08 to 0.16 | 0.19 to 0.30 | 0.09 to 0.30 | **back**, right, top | TRUE, clothing |
-| 2502-end | -0.14 to 0.16 | 0.00 to 0.30 | 0.00 to 0.30 | all (2) | TRUE |
+## Results
 
-(1) A few stray points come within 2 mm of the back face, but on average under 1% of the blob
-is within 1 cm of it.
-(2) Includes a sheet of paper pushed in at about frame 3007. The bottle alone is about
-x -0.04 to 0.05, y 0.15 to 0.25.
+In the "Alarm events" column, I = INTRUSION, M = EXHIBIT_MISSING, H = EXHIBIT_HIDDEN and
+B = CAMERA_BLOCKED.
 
-### Run 3 (`run_20261219_184703`)
+| Run | Folder | What varied | Expected events | Alarm events by type | True | False | Missed | Pass/Fail | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `run_20261219_173034` | Baseline: person walks behind, then reaches from the left, right and back; jar taken out and put back | I for each reach, 1 M | 6 I, 1 M | 7 | 0 | 0 | PASS | The jar was away for exactly the 30 frames that M needs |
+| 2 | `run_20261219_183224` | White paper on the table, person in long black sleeves behind it, jar swapped for a bottle | I for reaches and the swap | 8 I | 6 | **2** | 1 thin ruler (allowed) | **FAIL** | False alarms at frames 134 and 899, caused by the white paper. No M: the place was empty for only 15 frames |
+| 3 | `run_20261219_184703` | Paper removed (bare blue table), dark cloth swung through, several objects | I for each object | 10 I | 10 | 0 | 0 | PASS | 16% of the box is masked because of the glossy table |
+| 4 | `run_20261219_192245` | Run 2 repeated on brown cardboard: person behind for about 27 s, then 5 reaches | 5 I | 5 I | 5 | 0 | 0 | PASS | No false alarm on cardboard. All 5 entry sides are correct |
+| 5 | `run_20261219_192906` | Long dark sleeves waved behind the table, then a yellow object and a marker sheet pushed in | I for each object | 5 I | 5 | 0 | 0 | PASS | Waving the sleeves behind the box raised no alarm |
+| 6 | `run_20261219_193444` | Very fast snatches, jar knocked away, bottle put in and taken out | I for each grab, M when the jar is away for 1 s | 14 I, 3 M | 17 | 0 | 0 | PASS | The first snatch raised I but no M: the jar was away for 28 frames, and M needs 30 |
+| 7 | `run_20261220_100547` | Two people walking and talking behind the table, then one walking fast close to it | None for walking | 1 I | 1 | 0 | 0 | PASS | Frame 504: a person leaned on the table and a hand came about 1 cm into the back of the box. Borderline, but real. No planned reach is in this recording |
+| 8 | `run_20261220_101631` | Water bottle as the exhibit: person close behind it, then bottle taken and put back | 2 I, 1 M | 2 I, 1 M | 3 | 0 | 0 | PASS | 29% of the box is masked, because the bottle is transparent |
+| 9 | `run_20261220_101016` | Unrehearsed helper: lights switched off, jar taken in the dark and put back | 2 I, 1 M, 1 B | 2 I, 1 M, 1 B | 4 | 0 | 0 | PASS | B was raised by the dark picture, not by a covered lens. The depth still worked in the dark, so I and M were raised too |
+| 10 | `run_20261220_101136` | Jar removed and put back | 2 I, 1 M | 2 I, 1 M | 3 | 0 | 0 | PASS | M came 29 frames after the jar left |
+| 11 | `run_20261220_101223` | Lens covered by a hand | 1 B | 1 B | 1 | 0 | 0 | PASS | The recording shows one long cover (frames 71 to 271), not two |
+| 12 | `run_20261220_101324` | Jar hidden behind a sheet of paper, then the sheet pushed into the box | 1 H, 1 I | 1 H, 1 I | 2 | 0 | 0 | PASS | The intrusion is the sheet itself. No hand reaching behind the sheet can be seen |
+| **Total** | | | | **56 I, 7 M, 1 H, 2 B** | **64** | **2** | **1 thin** | **11 / 12** | |
 
-| Frames | x | y | z | Faces touched | Verdict |
-|---|---|---|---|---|---|
-| 122-144 | -0.14 to 0.05 | 0.00 to 0.30 | 0.11 to 0.30 | left, front, **back**, top | TRUE, clothing |
-| 845-999 | -0.14 to 0.05 | 0.00 to 0.30 | 0.00 to 0.27 | left, front | TRUE |
-| 1045-1069 | -0.12 to -0.05 | 0.13 to 0.28 | 0.00 to 0.05 | bottom only | TRUE, indirect (3) |
-| 1085-1107 | -0.08 to 0.00 | 0.06 to 0.11 | 0.09 to 0.14 | none | TRUE |
-| 1164-1216 | -0.14 to 0.03 | 0.00 to 0.26 | 0.00 to 0.20 | left, front | TRUE |
-| 1255-1275 | -0.14 to -0.09 | 0.02 to 0.17 | 0.08 to 0.17 | left | TRUE |
-| 1307-1394 | -0.14 to 0.02 | 0.01 to 0.30 | 0.06 to 0.20 | left, back | TRUE |
-| 1438-1487 | -0.14 to -0.02 | 0.00 to 0.22 | 0.08 to 0.16 | left, front | TRUE |
-| 1515-1562 | -0.14 to -0.09 | 0.04 to 0.17 | 0.07 to 0.21 | left | TRUE |
-| 1673-1789 | -0.14 to 0.09 | 0.00 to 0.30 | 0.07 to 0.30 | left, front, back, top | TRUE |
+Five of the true intrusions (Run 2: frames 2290, 2320, 2380 and 2407; Run 3: frame 122) were
+clothing, cloth or an arm swinging through the edge of the box, not someone reaching for the
+exhibit.
 
-(3) The ruler reaches the jar in the colour image, but the flagged points are on the table
-next to it. The real object caused the alarm through a depth error, not a direct measurement.
+## Where the intrusions entered
 
-### Run 1 (`run_20261219_173034`)
+A few examples, as printed by `guard.py`:
 
-| Frames | x | y | z | Verdict |
+| Run | Start frame | What entered | Entry side | Closest distance to the exhibit |
 |---|---|---|---|---|
-| 735-798 | -0.14 to -0.04 | 0.08 to 0.26 | 0.00 to 0.09 | TRUE |
-| 818-879 | -0.14 to 0.01 | 0.12 to 0.26 | 0.00 to 0.13 | TRUE |
-| 884-933 | -0.14 to 0.00 | 0.08 to 0.26 | 0.00 to 0.13 | TRUE |
-| 1304-1394 | -0.14 to 0.07 | 0.00 to 0.23 | 0.00 to 0.16 | TRUE |
-| 1552-1642 | -0.03 to 0.16 | 0.09 to 0.30 | 0.00 to 0.12 | TRUE |
-| 1680-1760 | -0.08 to 0.04 | 0.16 to 0.30 | 0.00 to 0.11 | TRUE |
+| 1 | 735 | Hand | LEFT | 0.017 m |
+| 1 | 1552 | Hand | RIGHT | 0.005 m |
+| 4 | 1205 | Hand from behind | BACK | 0.012 m |
+| 4 | 1427 | Hand | LEFT | 0.029 m |
+| 4 | 1563 | Hand | RIGHT | 0.014 m |
+| 4 | 1697 | Hand | FRONT | 0.008 m |
+| 4 | 1773 | Hand from above | TOP | 0.018 m |
+| 5 | 1118 | Yellow object | LEFT | 0.034 m |
+| 10 | 171 | Hand taking the jar | LEFT | 0.003 m |
+| 12 | 495 | Sheet of paper | FRONT | 0.018 m |
 
-## Findings
+The side is the box face the object is nearest to when the alarm starts. It is less certain when
+something large enters near an edge. In Run 2, clothing from a person behind the table was
+reported once as BACK, twice as TOP and once as RIGHT.
 
-### 1. The alarms about 4 s into Runs 2 and 3 have different causes
+## Analysed failure: Run 2, frames 134 and 899
 
-**Run 2, frame 134: false. The person did not pass through the box.** They stood about 0.3 to
-0.7 m behind its back face. The flagged points are a thin patch on the white paper beside the
-jar. While the person was there, the depth of the paper itself changed: beside the jar it read
-4 to 5 cm too close, more than the 1.5 cm detection threshold, and the open paper in front read
-4 to 6 cm too far. Both returned to normal when the person left. Frame 899 is the same fault.
+**The person did not pass through the box.** They stood about 0.3 to 0.7 m behind its back face.
+The flagged points are a thin patch on the white paper beside the jar. While the person was
+there, the depth of the paper itself changed: beside the jar it read 4 to 5 cm too close, more
+than the 1.5 cm detection threshold, and the open paper in front read 4 to 6 cm too far. Both
+returned to normal when the person left. Frame 899 is the same fault.
 
-The likely cause is overexposed, featureless white paper. The paper was very bright in the
-colour image (about 200 to 218 out of 255) during both false alarms. After it dropped to about
-155, at around frame 1020, people stood behind the table again with no such error. The
-infrared images the depth camera uses were not recorded, so this is not proven.
+| Frames | x (m) | y (m) | z (m) | Faces touched |
+|---|---|---|---|---|
+| 134-569 | -0.11 to 0.08 | 0.13 to 0.298 | 0.00 to 0.05 | bottom only |
+| 899-1021 | -0.08 to 0.07 | 0.13 to 0.29 | 0.00 to 0.05 | bottom only |
 
-**Run 3, frame 122: true, but not a person walking through.** A person at the left of the table
-swung a dark cloth, which entered at the front left and left through the back of the box.
+The box is x -0.14 to 0.16, y 0.00 to 0.30 and z 0.00 to 0.30. A real intrusion from behind would
+have come in through the back face. These points only lie on the table. In the first alarm a few
+stray points come within 2 mm of the back face, but on average under 1% of the blob is within
+1 cm of it.
 
-![Run 2, frame 134](alarm_run183224_frame134.png)
-![Run 2, frame 899](alarm_run183224_frame899.png)
-![Run 3, frame 122](alarm_run184703_frame122.png)
+![Run 2: the flagged patch (red) lies on the white paper beside the jar](run2_paper_fault.png)
 
-### 2. Clothing crossed the back of the box four times in Run 2
+**Likely cause:** overexposed, featureless white paper. The paper was very bright in the colour
+image (about 200 to 218 out of 255) during both false alarms. After it dropped to about 155, at
+around frame 1020, people stood behind the table again with no such error. The infrared images
+the depth camera uses were not recorded, so this is not proven.
 
-At frames 2290, 2320, 2380 and 2407 a person stood close behind the table, and their dark
-clothing or arm swung over it. The first two went well inside (up to 28 cm and 20 cm past the
-back face). The last two are borderline: most of the points are within about 5 cm of the back
-face.
+**Retest:** Run 4 repeated the test with brown cardboard instead of white paper. A person stood
+behind the table for about 27 s and there was no false alarm. The other runs on cardboard
+(5 to 12) had none either. The fix is therefore in the setup, not in the code: cover the table
+with a matte surface that is not white.
 
-![Run 2, frame 2290](alarm_run183224_frame2290.png)
-![Run 2, frame 2320](alarm_run183224_frame2320.png)
-![Run 2, frame 2380](alarm_run183224_frame2380.png)
-![Run 2, frame 2407](alarm_run183224_frame2407.png)
+## Limitations
 
-### 3. The alarm from frame 2502 never ends because the exhibit was swapped
+Seen in these runs:
 
-A hand took the jar (about frame 2515) and put a water bottle in its place (about frame 2530).
-The bottle stayed until the recording ended. It was not there when the background was learned,
-so the alarm correctly stays on. The camera was not bumped: the door lock is at the same pixel
-in the first and last frames. While this alarm is on, later intrusions, such as the sheet of
-paper at frame 3007, are not logged separately.
+- **Thin objects.** In Run 2 a hand held a thin ruler over the jar (about frames 1720 to 1900)
+  and no alarm was raised. The camera gave no depth on the ruler in the checked frames. In Run 3
+  a transparent ruler did raise two alarms, so thin objects are sometimes seen and sometimes not.
+- **Transparent bottle.** In Run 8 only 925 of the bottle's 4214 pixels were steady enough to use,
+  and the depth on the bottle changed when a person stood behind it. No false alarm resulted.
+- **Short removals.** EXHIBIT_MISSING needs the exhibit to be away for 1 second. Faster swaps
+  (Run 2: 15 frames, Run 6: 28 frames) raise only the INTRUSION alarm.
+- **Exhibit put back slightly differently.** In Run 9 the jar went back a little out of place and
+  left small blobs of up to about 270 px. They never lasted the 3 frames an alarm needs, but this
+  is close to a false alarm. Restart the guard after moving the exhibit.
+- **A running alarm hides later ones.** In Run 2 the bottle stayed in the box, so the alarm from
+  frame 2502 never ended, and later objects were not logged separately.
+- **Behind a sheet.** The camera cannot see what happens behind a sheet (Run 12). EXHIBIT_HIDDEN
+  reports that the view is blocked, not what is done behind it.
 
-![Run 2, frame 2502](alarm_run183224_frame2502.png)
+Known from other tests, not seen in these runs:
 
-### 4. Run 3 masks 16% of the box because of the bare table, not a person
-
-Nobody was in view while the background was learned. In this run the white paper had been
-removed, leaving the bare blue table, and the image was darker (mean brightness 57, against 93
-and 99 in Runs 1 and 2). Many table pixels had no depth reading in more than 10% of the learning
-frames. As a result 36% of the table part of the box is masked, against 19% in Run 1 and 6% in
-Run 2. The glossy surface and low light are the likely reason.
-
-![Run 3 mask](masked_run184703.png)
-
-### 5. The camera moved slightly between runs
-
-| Compared with Run 1 | Shift of the door lock and door mark |
-|---|---|
-| Run 2 | 3 px left, 2 px up |
-| Run 3 | 4 px left, 1 px up |
-
-This is about 0.3 to 0.4 degrees, or 6 to 7 mm at the exhibit, so the box is still usable. The
-camera did not move during any of the runs.
-
-![Door lock in the three runs](camera_shift_runs.png)
-
-### 6. The back of the box does not reach past the table
-
-| Run | Back edge of the table (y) | Table beyond the box (box ends at y = 0.30) |
-|---|---|---|
-| 1 | 0.35 m | 5 cm |
-| 2 | 0.37 m | 7 cm |
-| 3 | 0.36 m (0.34 to 0.38) | 6 cm |
-
-These are accurate to about 2 cm. A person standing upright behind the table is therefore
-outside the box. They enter it only by leaning or swinging something over the table.
-
-### 7. Probable missed intrusion: a thin ruler
-
-In Run 2, at about frames 1720 to 1900, a hand held a thin ruler over the jar and no alarm was
-raised. The hand was outside the box, level with it from front to back, so the ruler was almost
-certainly inside. In the checked frames 1720, 1740 and 1880 the camera gave no depth points on
-it at all. One frame (1783) did show a 201 px blob, but an alarm needs three frames in a row.
-
-## Suggested next steps
-
-1. Cover the table with a matte, patterned, non-white surface. This should help with both the
-   false alarms and the masked area.
-2. Keep loose clothing away from the table in the scripted "walk behind" part.
-3. Restart `guard.py` after the exhibit has been moved or replaced.
-
-## Method
-
-Each recording was replayed through the unchanged detection code, which gave the same alarms as
-the images saved in `logs/`. Verdicts come from the colour video and the 3-D points together.
-The annotated images show the box, the flagged pixels (red) and the ignored pixels (blue tint).
-Most show the alarm at its largest blob, so the frame number printed on an image can be later
-than the start frame in its file name.
+- **Shadow.** An object close to the camera hides a strip beside it from the depth sensor. A hand
+  nearer than about 0.77 m could hide more than half of the jar this way. EXHIBIT_MISSING therefore
+  also needs at least 25% of the pixels to be really farther away.
+- **Very close sheet.** A sheet so close to the lens that it gives no depth cannot raise
+  EXHIBIT_HIDDEN. If it covers less than 60% of the picture, CAMERA_BLOCKED is not raised either.

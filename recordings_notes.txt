@@ -5,3 +5,19 @@ run_20261217_162523  empty scene, bottle only                                   
 run_20261217_163714  empty scene, bottle only                                     (should NOT alarm)
 run_20261217_163738  woman WALKING behind the bottle, no reaching                 (should NOT alarm;
                      FALSE ALARM seen live: flying pixels at bottle's left edge)
+
+Final tests, 19-20 Dec 2026 - details in docs/test_results.md
+(runs 1-6: setup of 19 Dec, runs 7-12: setup of 20 Dec 10:02; I = intrusion, M = exhibit missing, H = exhibit hidden, B = camera blocked)
+
+ 1 run_20261219_173034  baseline reaches, jar taken out and put back                 6 I, 1 M        PASS
+ 2 run_20261219_183224  white paper, person behind, jar swapped for a bottle         8 I (2 false)   FAIL (white paper gave wrong depth)
+ 3 run_20261219_184703  paper removed, dark cloth swung through, several objects     10 I            PASS
+ 4 run_20261219_192245  Run 2 repeated on brown cardboard, then 5 reaches            5 I             PASS
+ 5 run_20261219_192906  long dark sleeves behind, yellow object, marker sheet        5 I             PASS
+ 6 run_20261219_193444  fast snatches, jar knocked away, bottle in and out           14 I, 3 M       PASS
+ 7 run_20261220_100547  two people behind, fast close walking (no planned reach)     1 I             PASS (hand ~1 cm inside, borderline)
+ 8 run_20261220_101631  water bottle as the exhibit, taken and put back              2 I, 1 M        PASS
+ 9 run_20261220_101016  unrehearsed helper, lights off, jar taken and put back       2 I, 1 M, 1 B   PASS
+10 run_20261220_101136  jar removed and put back                                     2 I, 1 M        PASS
+11 run_20261220_101223  lens covered (one long cover in the recording)               1 B             PASS
+12 run_20261220_101324  jar hidden behind a sheet, sheet then pushed into the box    1 I, 1 H        PASS
