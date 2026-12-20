@@ -132,12 +132,16 @@ What each state on the screen means:
 | WARNING | Something is within 10 cm of the box (sides, front, back or top), but not inside it | no | Watch |
 | ALARM | Something is inside the box | yes | Check the exhibit |
 | EXHIBIT MISSING | For 1 second, more than half of the exhibit's pixels were farther away than before or had no depth, and at least a quarter were really farther (a hand's shadow only removes depth). It clears when the exhibit is back in its place | yes | Check the exhibit |
+| EXHIBIT HIDDEN | For 2 seconds, something in front of the box (for example a sheet of paper, or a person) covered more than half of the exhibit. It clears after 1 second with a free view | yes | Look at the exhibit, clear the view |
 | CAMERA BLOCKED | For 1 second the lens was covered, or the picture was almost black | yes | Uncover the camera, check the lights |
 | CAMERA MOVED | The picture has shifted by more than 6 px or turned by more than 1 degree. It stays on | yes | Run `setup_volume.py` again, then restart the guard |
 
 The green outline is the exhibit, the yellow box is the warning zone, and the thicker box is the
 guard box. An object put in the exhibit's place is not reported as EXHIBIT MISSING if it is as
 close to the camera as the exhibit was, but taking the exhibit still raises the ALARM.
+CAMERA BLOCKED has priority over EXHIBIT HIDDEN: only one of them is shown when both are true.
+Something too close to the camera to be measured gives no depth, so it cannot raise EXHIBIT HIDDEN;
+it raises CAMERA BLOCKED if it covers most of the picture.
 
 When an ALARM ends, the guard prints where the object entered and how close it came, for example
 `entered from LEFT, closest 0.032 m from exhibit`. The closest point is a dot on the alarm image.
@@ -148,6 +152,7 @@ has the old columns, it is renamed to `events_old_<time>.csv` and a new file is 
 |---|---|
 | `--warn-margin 0.15` | Warning zone of 15 cm instead of 10 cm; `0` turns it off |
 | `--no-exhibit-check` | No EXHIBIT MISSING alarm |
+| `--no-hidden-check` | No EXHIBIT HIDDEN alarm |
 | `--no-camera-check` | No CAMERA BLOCKED and CAMERA MOVED alarms |
 | `--debug` | Print the measured camera shift at every check |
 

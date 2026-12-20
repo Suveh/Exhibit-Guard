@@ -13,8 +13,9 @@ How it works, step by step:
        - clean the mask (morphological opening) and keep only big blobs
        - feed "is there a blob?" into the Alarm, which waits ON_FRAMES before raising
          the alarm and OFF_FRAMES before clearing it
-  4. Four extra checks, each with its own timer (see the classes below):
+  4. Extra checks, each with its own timer (see the classes below):
        - EXHIBIT MISSING: the exhibit's own pixels are now farther away than they were
+       - EXHIBIT HIDDEN: something outside the box blocks the camera's view of the exhibit
        - CAMERA BLOCKED / CAMERA MOVED: the camera itself was covered, or knocked
        - WARNING: something is in the zone around the box, but not inside it yet
        - for every intrusion: the side it entered from, and how close it came
@@ -26,7 +27,8 @@ Usage:
     python guard.py --mute                              the same without the siren
     python guard.py --play recordings/fake_run --config recordings/fake_run/config.json
     python guard.py --play recordings/fake_run --config recordings/fake_run/config.json --no-display
-    python guard.py --warn-margin 0 --no-exhibit-check --no-camera-check   only the box alarm
+    python guard.py --warn-margin 0 --no-exhibit-check --no-hidden-check --no-camera-check
+                                                        only the box alarm
     python guard.py --debug                             also print every camera-shift check
 """
 
@@ -107,6 +109,13 @@ REMOVED_MIN_FAR = 0.25      # ...but at least 25% must really be farther, not ju
                             # at least 68% were farther.
 REMOVED_OFF = 0.20          # under 20% gone for CHECK_FRAMES -> it is back
 CHECK_FRAMES = 30           # 1 s at 30 fps; used for EXHIBIT MISSING and CAMERA BLOCKED
+
+# Exhibit hidden: something between the camera and the box, for example a sheet of paper,
+# covers the exhibit. Nothing is inside the box then, so the other checks stay quiet.
+HIDDEN_CLOSER = 0.05        # 5 cm closer than the background = something is in front
+HIDDEN_ON = 0.50            # more than 50% of the exhibit's pixels covered for HIDDEN_FRAMES
+HIDDEN_OFF = 0.20           # under 20% covered for CHECK_FRAMES -> visible again
+HIDDEN_FRAMES = 60          # 2 s at 30 fps: someone only walking past should not count
 
 # Camera blocked. In the recorded runs, people standing close made at most 30% of the depth
 # image invalid or near, and the darkest colour frame had a mean brightness of 30.
@@ -352,7 +361,7 @@ class ExhibitCheck:
 
     def __init__(self, background, unstable, rays, R, t, box):
         """Find the exhibit: background points inside the box, above the table surface."""
-        self.background = background
+        self.background, self.box, self.R, self.t = background, box, R, t
         finite = np.isfinite(background)
         points = to_world(np.where(finite, background, 0).astype(np.float32), rays, R, t)
         self.mask = finite & inside_box(points, box) & (points[..., 2] > EXHIBIT_MIN_Z)
@@ -364,6 +373,7 @@ class ExhibitCheck:
         # may have hardly any inner pixels; then all of them are used.
         inner = self.mask & ~unstable
         self.counted = inner if inner.sum() >= EXHIBIT_MIN_INNER_PX else self.mask
+        self.rays = rays[self.counted]
 
     def fraction_gone(self, depth):
         """Returns two fractions (0-1) of the counted pixels: (now farther away, no reading).
@@ -372,6 +382,16 @@ class ExhibitCheck:
         """
         now, before = depth[self.counted], self.background[self.counted]
         return float(np.mean(now > before + REMOVED_FAR)), float(np.mean(now == 0))
+
+    def fraction_hidden(self, depth):
+        """Fraction (0-1) of the counted pixels covered by something in front of the box.
+
+        A hand inside the box also covers the exhibit, but that is already an intrusion.
+        """
+        now, before = depth[self.counted], self.background[self.counted]
+        in_front = (now > 0) & (now < before - HIDDEN_CLOSER)
+        inside = inside_box(to_world(now, self.rays, self.R, self.t), self.box)
+        return float(np.mean(in_front & ~inside))
 
 
 def depth_blocked(depth):
@@ -483,6 +503,7 @@ class Approach:
 # Event types: name in events.csv -> (name on screen, start of the image file name).
 EVENT_TYPES = {"INTRUSION": ("ALARM", "alarm"), "WARNING": ("WARNING", "warning"),
                "EXHIBIT_MISSING": ("EXHIBIT MISSING", "missing"),
+               "EXHIBIT_HIDDEN": ("EXHIBIT HIDDEN", "hidden"),
                "CAMERA_BLOCKED": ("CAMERA BLOCKED", "blocked"),
                "CAMERA_MOVED": ("CAMERA MOVED", "moved")}
 CSV_HEADER = ["timestamp", "event", "blob_area", "image", "frame", "event_type", "entry_side",
@@ -662,6 +683,7 @@ def main():
     parser.add_argument("--filters", action="store_true",
                         help="live camera only: smooth the depth (less noise, but a lower frame rate)")
     parser.add_argument("--no-exhibit-check", action="store_true", help="no EXHIBIT MISSING alarm")
+    parser.add_argument("--no-hidden-check", action="store_true", help="no EXHIBIT HIDDEN alarm")
     parser.add_argument("--no-camera-check", action="store_true",
                         help="no CAMERA BLOCKED / CAMERA MOVED alarms")
     parser.add_argument("--warn-margin", type=float, default=WARN_MARGIN, metavar="METRES",
@@ -715,13 +737,16 @@ def main():
     outer_box = enlarge_box(box, args.warn_margin) if args.warn_margin > 0 else None
     outer_pixels = project_box(outer_box, rvec, tvec, K, dist) if outer_box else None
 
-    # Exhibit removed. Its points are also the target for "how close did it come".
-    exhibit = None if args.no_exhibit_check else ExhibitCheck(background, unstable, rays, R, tvec, box)
-    if exhibit:
+    # Exhibit removed / hidden. Its points are also the target for "how close did it come".
+    check_missing, check_hidden = not args.no_exhibit_check, not args.no_hidden_check
+    exhibit = None
+    if check_missing or check_hidden:
+        exhibit = ExhibitCheck(background, unstable, rays, R, tvec, box)
         print(f"Exhibit: {len(exhibit.points)} pixels found, {exhibit.counted.sum()} of them used "
-              "for the EXHIBIT MISSING check")
+              "for the EXHIBIT MISSING / HIDDEN checks")
         if not exhibit.enabled:
-            print(f"WARNING: fewer than {EXHIBIT_MIN_PX} exhibit pixels - EXHIBIT MISSING check is OFF")
+            print(f"WARNING: fewer than {EXHIBIT_MIN_PX} exhibit pixels - "
+                  "EXHIBIT MISSING / HIDDEN checks are OFF")
             exhibit = None
     target = exhibit.points if exhibit else np.array([[np.mean(box[axis]) for axis in "xyz"]])
 
@@ -734,6 +759,7 @@ def main():
     # One dwell timer per event type.
     alarms = {"INTRUSION": Alarm(), "WARNING": Alarm(),
               "EXHIBIT_MISSING": Alarm(CHECK_FRAMES, CHECK_FRAMES),
+              "EXHIBIT_HIDDEN": Alarm(HIDDEN_FRAMES, CHECK_FRAMES),
               "CAMERA_BLOCKED": Alarm(CHECK_FRAMES, CHECK_FRAMES),
               "CAMERA_MOVED": Alarm(MOVED_CHECKS, np.inf)}      # never clears: redo the setup
     counts = dict.fromkeys(alarms, 0)
@@ -787,6 +813,7 @@ def main():
 
             # Camera blocked (covered lens, or too dark), and camera moved.
             no_depth = depth_blocked(depth)
+            blocked = False
             if camera_check:
                 blocked = no_depth or colour.mean() < DARK_BRIGHTNESS
                 events.append(("CAMERA_BLOCKED", alarms["CAMERA_BLOCKED"].update(blocked), 0))
@@ -802,13 +829,25 @@ def main():
 
             # Exhibit removed. Skipped while there is no depth at all: that says nothing
             # about the exhibit, only about the camera.
-            if exhibit and not no_depth:
+            if exhibit and check_missing and not no_depth:
                 farther, no_reading = exhibit.fraction_gone(depth)
                 gone = farther + no_reading
                 missing = gone > REMOVED_ON and farther >= REMOVED_MIN_FAR
                 events.append(("EXHIBIT_MISSING",
                                alarms["EXHIBIT_MISSING"].update(missing, gone < REMOVED_OFF),
                                round(gone * int(exhibit.counted.sum()))))
+
+            # Exhibit hidden. CAMERA BLOCKED has priority: while the camera is covered nothing
+            # is counted here, and a running EXHIBIT HIDDEN ends when CAMERA BLOCKED starts.
+            if exhibit and check_hidden and not blocked:
+                hidden = exhibit.fraction_hidden(depth)
+                events.append(("EXHIBIT_HIDDEN",
+                               alarms["EXHIBIT_HIDDEN"].update(hidden > HIDDEN_ON, hidden < HIDDEN_OFF),
+                               round(hidden * int(exhibit.counted.sum()))))
+            elif blocked and alarms["CAMERA_BLOCKED"].active:
+                if alarms["EXHIBIT_HIDDEN"].active:
+                    events.append(("EXHIBIT_HIDDEN", "END", 0))
+                alarms["EXHIBIT_HIDDEN"] = Alarm(HIDDEN_FRAMES, CHECK_FRAMES)
 
             # Siren: on while anything except a WARNING is active.
             want_siren = any(a.active for name, a in alarms.items() if name != "WARNING")
@@ -830,7 +869,7 @@ def main():
                 active = [EVENT_TYPES[name][0] for name, a in alarms.items() if a.active]
                 status = [" + ".join(active) or "CLEAR",
                           f"{fps:.0f} fps   masked {masked_percent:.0f}%   frame {frame_no}",
-                          "   ".join(f"{EVENT_TYPES[name][0].lower()} {n}" for name, n in counts.items())]
+                          "   ".join(f"{EVENT_TYPES[name][1]} {n}" for name, n in counts.items())]
                 view = draw(colour, mask, unstable, box_pixels, alarm.active, frame_no, status,
                             outer_pixels, warn_mask, exhibit.mask if exhibit else None)
             for event_type, event, event_area in events:
