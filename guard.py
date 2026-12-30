@@ -715,7 +715,7 @@ def main():
     dashboard = None
     if args.dashboard:
         from dashboard import Dashboard   # only loaded when it is used
-        dashboard = Dashboard(bool(args.play), {name: names[0] for name, names in EVENT_TYPES.items()})
+        dashboard = Dashboard(bool(args.play), list(EVENT_TYPES))
 
     print(f"Learning background from {BACKGROUND_FRAMES} frames - keep the box empty...")
     reference = []                    # gets the last colour frame, for the camera-moved check
@@ -778,6 +778,9 @@ def main():
     alarm_view, alarm_path = None, None  # its start image; the closest point is added at the end
     siren_on = False
     images = {}                          # event type -> image of its latest START, for the dashboard
+    if dashboard:
+        dashboard.setup(box_pixels, outer_pixels, exhibit.mask if exhibit else None, unstable,
+                        masked_percent, (rvec, tvec, K, dist))
 
     frame_no = BACKGROUND_FRAMES      # frames 0..59 were the background
     last_ts = None
@@ -894,13 +897,9 @@ def main():
                     draw_closest(alarm_view, approach, rvec, tvec, K, dist)
                     cv2.imwrite(alarm_path, alarm_view)
 
-            if dashboard:             # the same picture, but without the text lines on it
-                view = draw(colour, mask, unstable, box_pixels, alarm.active, frame_no, [""],
-                            outer_pixels, warn_mask, exhibit.mask if exhibit else None)
-                if alarm.active:
-                    draw_closest(view, approach, rvec, tvec, K, dist)
-                if dashboard.update(view, [name for name, a in alarms.items() if a.active], counts,
-                                    events, timestamp, approach, fps, frame_no, images):
+            if dashboard:             # True = the user stopped the guard, the same as Esc below
+                if dashboard.update(colour, mask, warn_mask, [name for name, a in alarms.items() if a.active],
+                                    counts, events, timestamp, approach, fps, frame_no, images):
                     break
             elif not args.no_display:
                 if alarm.active:
@@ -928,7 +927,7 @@ def main():
     print("Events: " + ", ".join(f"{name} {n}" for name, n in counts.items()))
     print(f"Done: {frame_no} frames processed.")
     if dashboard:
-        dashboard.finish()        # keeps the page open until Ctrl+C
+        dashboard.finish(approach)   # keeps the page open until the user closes it
 
 
 if __name__ == "__main__":
