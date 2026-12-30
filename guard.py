@@ -30,6 +30,7 @@ Usage:
     python guard.py --warn-margin 0 --no-exhibit-check --no-hidden-check --no-camera-check
                                                         only the box alarm
     python guard.py --debug                             also print every camera-shift check
+    python guard.py --dashboard                         dashboard in the web browser (dashboard.py)
 """
 
 import argparse
@@ -689,6 +690,8 @@ def main():
     parser.add_argument("--warn-margin", type=float, default=WARN_MARGIN, metavar="METRES",
                         help=f"size of the warning zone around the box (default {WARN_MARGIN}; 0 = off)")
     parser.add_argument("--debug", action="store_true", help="print every camera-shift check")
+    parser.add_argument("--dashboard", action="store_true",
+                        help="show a dashboard in the web browser instead of the plain window")
     sound = parser.add_mutually_exclusive_group()
     sound.add_argument("--mute", action="store_true", help="no siren")
     sound.add_argument("--sound", action="store_true",
@@ -698,6 +701,8 @@ def main():
         parser.error("--filters is for the live camera; a recording keeps the depth it was saved with")
     if args.warn_margin < 0:
         parser.error("--warn-margin cannot be negative")
+    if args.dashboard and args.no_display:
+        parser.error("--dashboard is a display, so it cannot be used with --no-display")
     siren = Siren(not args.mute and not args.no_display and (not args.play or args.sound))
 
     K, dist, rvec, tvec, R, box = load_config(args.config)
@@ -707,10 +712,15 @@ def main():
     else:
         cam = Camera(filters=args.filters)
     os.makedirs(LOG_DIR, exist_ok=True)
+    dashboard = None
+    if args.dashboard:
+        from dashboard import Dashboard   # only loaded when it is used
+        dashboard = Dashboard(bool(args.play), {name: names[0] for name, names in EVENT_TYPES.items()})
 
     print(f"Learning background from {BACKGROUND_FRAMES} frames - keep the box empty...")
     reference = []                    # gets the last colour frame, for the camera-moved check
-    background, noise, unstable = learn_background(cam, BACKGROUND_FRAMES, reference)
+    background, noise, unstable = learn_background(
+        dashboard.watch(cam, BACKGROUND_FRAMES) if dashboard else cam, BACKGROUND_FRAMES, reference)
     height, width = background.shape
     rays = make_rays(K, dist, width, height)
     box_pixels = project_box(box, rvec, tvec, K, dist)
@@ -767,6 +777,7 @@ def main():
     approach = None                      # Approach of the running intrusion
     alarm_view, alarm_path = None, None  # its start image; the closest point is added at the end
     siren_on = False
+    images = {}                          # event type -> image of its latest START, for the dashboard
 
     frame_no = BACKGROUND_FRAMES      # frames 0..59 were the background
     last_ts = None
@@ -865,7 +876,7 @@ def main():
             last_clock = now
 
             view = None
-            if events or not args.no_display:
+            if events or not (args.no_display or dashboard):
                 active = [EVENT_TYPES[name][0] for name, a in alarms.items() if a.active]
                 status = [" + ".join(active) or "CLEAR",
                           f"{fps:.0f} fps   masked {masked_percent:.0f}%   frame {frame_no}",
@@ -876,13 +887,22 @@ def main():
                 path = report_event(event, timestamp, event_area, view, frame_no,
                                     image_prefix=EVENT_TYPES[event_type][1], event_type=event_type,
                                     approach=approach if event_type == "INTRUSION" else None)
+                images[event_type] = path or images.get(event_type)
                 if event_type == "INTRUSION" and event == "START":
                     alarm_view, alarm_path = view.copy(), path
                 elif event_type == "INTRUSION":   # END: now the closest point is known
                     draw_closest(alarm_view, approach, rvec, tvec, K, dist)
                     cv2.imwrite(alarm_path, alarm_view)
 
-            if not args.no_display:
+            if dashboard:             # the same picture, but without the text lines on it
+                view = draw(colour, mask, unstable, box_pixels, alarm.active, frame_no, [""],
+                            outer_pixels, warn_mask, exhibit.mask if exhibit else None)
+                if alarm.active:
+                    draw_closest(view, approach, rvec, tvec, K, dist)
+                if dashboard.update(view, [name for name, a in alarms.items() if a.active], counts,
+                                    events, timestamp, approach, fps, frame_no, images):
+                    break
+            elif not args.no_display:
                 if alarm.active:
                     draw_closest(view, approach, rvec, tvec, K, dist)
                 cv2.imshow("Exhibit Guard", view)
@@ -907,6 +927,8 @@ def main():
         cv2.destroyAllWindows()
     print("Events: " + ", ".join(f"{name} {n}" for name, n in counts.items()))
     print(f"Done: {frame_no} frames processed.")
+    if dashboard:
+        dashboard.finish()        # keeps the page open until Ctrl+C
 
 
 if __name__ == "__main__":
