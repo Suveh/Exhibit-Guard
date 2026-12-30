@@ -17,6 +17,7 @@ image. A plain 2-D (colour-only) baseline is included for comparison.
 | `setup_volume.py` | Locate the table with ArUco + solvePnP, define the 3-D guard box (saved to `config.json`) | 3 |
 | `make_targets.py` | Generates the printable marker and chessboard in `docs/`   | 2-3 |
 | `guard.py`        | Main guard loop and alarm                                  | 4-6 |
+| `dashboard.py`    | Web page for `guard.py --dashboard` (display only) | 4-6 |
 | `baseline_2d.py`  | 2-D colour-only baseline for comparison                    | 7 |
 | `config.json`     | Saved settings (guard box etc.)                            | 3 |
 | `logs/`           | Alarm logs                                                 | 4-6 |
@@ -155,12 +156,37 @@ has the old columns, it is renamed to `events_old_<time>.csv` and a new file is 
 | `--no-hidden-check` | No EXHIBIT HIDDEN alarm |
 | `--no-camera-check` | No CAMERA BLOCKED and CAMERA MOVED alarms |
 | `--debug` | Print the measured camera shift at every check |
+| `--dashboard` | Dashboard in the web browser instead of the plain window (see below) |
 
 To test EXHIBIT MISSING without a camera, use a synthetic run where the exhibit disappears halfway:
 ```powershell
 python make_fake_run.py --remove-exhibit
 python guard.py --play recordings/fake_run_removed --config recordings/fake_run_removed/config.json
 ```
+
+### Dashboard
+`--dashboard` shows the guard in the web browser: the camera view, the status, details of the last
+intrusion, counters, system health, a chart of events per minute, and a list of events with their
+saved images. It only changes the display; detection, siren, logs and saved images stay the same.
+It uses Python's own web server, so nothing extra has to be installed.
+```powershell
+python guard.py --dashboard
+python guard.py --play recordings/fake_run --config recordings/fake_run/config.json --dashboard
+```
+The second command needs no camera (create the recording first with `python make_fake_run.py`).
+
+- The page opens by itself. Its address is printed in the terminal, normally <http://127.0.0.1:8000/>
+  (the next free port up to 8009 is used if 8000 is busy). Only this computer can open it.
+- During any alarm the whole page blinks red, once per second. It is never faster, because fast red
+  flashing can trigger seizures. If Windows is set to show no animations, the page is steady red
+  instead. A WARNING only gives an amber edge.
+- **Stop guard** on the page ends the guard like Esc does in the plain window. The results stay
+  visible until **Close program** (or **Ctrl+C** in the terminal). The same happens when a recording ends.
+- **Ctrl+C** while guarding ends everything at once. Closing the browser tab does not stop the guard.
+- **Show ignored pixels** shows the unstable pixels that the detection leaves out. If more than 25 %
+  of the box is masked, the page says "Check setup".
+- With `--play`, the event times are those of the recording.
+- `--dashboard` cannot be used together with `--no-display`.
 
 ### Rehearsing at home with a webcam
 To rehearse the calibration (steps 1-2), use the laptop webcam. Its images go to
